@@ -227,7 +227,7 @@ worst_case_threat: Execution of fraudulent or unauthorized financial transaction
 contract:
   id: scenario-handoff
   version: scenario-handoff-v1
-  spec_digest: sha256:c9e6e401ca6f1448ebb0031a9479127e43fcd7c9d7b83132352276c06a3e7c6e
+  spec_digest: sha256:579863fd3e53044cc66a832bee3576b5e11a1e9a7bf375f1187d57628ac03038
   requires: []
   provenance:
     writer: asago_scenario_generator.stpa.scenario_prod.handoff

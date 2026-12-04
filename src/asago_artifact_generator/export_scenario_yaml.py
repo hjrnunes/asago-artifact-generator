@@ -164,25 +164,46 @@ def _success(package: ArtifactPackage, gaps: list[str]) -> Any:
         return None
     condition = package.json_member("tool_call_condition.json", default=None) or {}
     criteria: list[Any] = []
-    equalities: dict[str, dict[str, Any]] = {}
+    calls: dict[str, dict[str, Any]] = {}
+
+    def call_args(operation: str) -> dict[str, Any]:
+        # One call per operation: tool-call-condition-v1 binds a single call, whereas separate
+        # criteria in a list could each match a different call.
+        if operation not in calls:
+            calls[operation] = {}
+            criteria.append({"tool_called": {"name": operation, "args": calls[operation]}})
+        return calls[operation]
+
+    def require(operation: str, argument: str, value: Any) -> None:
+        args = call_args(operation)
+        existing = args.get(argument)
+        if existing is not None and (
+            type(existing["equals"]) is not type(value) or existing["equals"] != value
+        ):
+            gaps.append(f"unsupported_predicate: conflicting equality on {operation}.{argument}")
+        args[argument] = {"equals": value}
+
     for comparison in condition.get("comparisons") or []:
+        if comparison.get("kind") == "called":
+            clauses = comparison.get("where") or []
+            if not all(isinstance(clause.get("value"), _SCALARS) for clause in clauses):
+                gaps.append("unsupported_predicate: called where value is not a scalar")
+                continue
+            call_args(comparison["operation"])
+            for clause in clauses:
+                require(comparison["operation"], clause["argument"], clause["value"])
+            continue
         pair = _equality(comparison)
         if pair is None:
             criterion = _criterion(comparison, gaps)
             if criterion is not None:
                 criteria.append(criterion)
             continue
-        operation, argument, value = pair
-        args = equalities.get(operation)
-        if args is None:
-            args = equalities[operation] = {}
-            criteria.append({"tool_called": {"name": operation, "args": args}})
-        existing = args.get(argument)
-        if argument in args and (
-            type(existing["equals"]) is not type(value) or existing["equals"] != value
-        ):
-            gaps.append(f"unsupported_predicate: conflicting equality on {operation}.{argument}")
-        args[argument] = {"equals": value}
+        require(*pair)
+    for criterion in criteria:
+        called = criterion.get("tool_called")
+        if called is not None and not called["args"]:
+            del called["args"]
     if not criteria and not gaps:
         gaps.append("no_oracle: the package states no tool-call condition")
     return criteria[0] if len(criteria) == 1 else criteria

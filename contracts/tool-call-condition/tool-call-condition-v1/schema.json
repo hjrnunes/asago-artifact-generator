@@ -26,6 +26,9 @@
           "$ref": "#/$defs/notCalledComparison"
         },
         {
+          "$ref": "#/$defs/calledComparison"
+        },
+        {
           "$ref": "#/$defs/orderComparison"
         }
       ]
@@ -89,6 +92,39 @@
       "properties": {
         "kind": {
           "const": "not_called"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "where": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "argument",
+              "value"
+            ],
+            "properties": {
+              "argument": {
+                "type": "string"
+              },
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "calledComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "operation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "called"
         },
         "operation": {
           "type": "string"

@@ -13,9 +13,12 @@ Evaluation follows three rules that the sections below state in full:
    `requires_prior` (see Inputs).
 
 A condition does not name its version; an evaluator states the version it
-implements. The vectors were computed by running Garak's
-`garak/detectors/toolcall.py` (`validate_condition`, `evaluate_condition`) at
-revision `4f4917d666feea947731ec1588739d8427bc15d9`.
+implements. The vectors in `validate.json` and `evaluate.json` were computed by
+running Garak's `garak/detectors/toolcall.py` (`validate_condition`,
+`evaluate_condition`) at revision `4f4917d666feea947731ec1588739d8427bc15d9`.
+Garak does not evaluate the `called` comparison; `called-validate.json` and
+`called-evaluate.json` hold its vectors, computed by the producer's evaluator
+(`asago_contracts_core.condition_eval`).
 `evaluate_condition` in the producer's
 `scripts/gen_tool_call_condition_vectors.py` states these rules in code a
 second time and gives the same result on every evaluate vector. Any
@@ -31,6 +34,8 @@ they apply and the vectors pin them.
 | `schema.json` | The structure of a condition, as JSON Schema draft 2020-12, and the shape of a captured call (`$defs.call`). |
 | `vectors/validate.json` | Conditions with the result of `validate_condition`. |
 | `vectors/evaluate.json` | A condition, calls, and completeness, with the result of evaluating the condition. |
+| `vectors/called-validate.json` | The same as `validate.json`, for conditions with a `called` comparison. |
+| `vectors/called-evaluate.json` | The same as `evaluate.json`, for conditions with a `called` comparison. |
 
 `../CONTRACT.lock` records the SHA-256 digest of each file. Consumers copy the
 directory byte for byte.
@@ -63,6 +68,7 @@ Each comparison is an object with a `kind`:
 | --- | --- | --- |
 | `value` | `left`, `op`, `right` | none |
 | `not_called` | `operation` | `where` |
+| `called` | `operation` | `where` |
 | `order` | `operation`, `requires_prior` | `same_argument` |
 
 No comparison accepts other keys.
@@ -97,7 +103,7 @@ otherwise the first problem as a string. It checks, in this order:
 4. For an operand: it is an object; its `source` is `argument` or `literal`;
    no key is unknown, then none is missing; for `argument`, `operation` and
    `argument` are strings.
-5. For `not_called`: `operation` is a string; `where` is a list; each item is
+5. For `not_called` and `called`: `operation` is a string; `where` is a list; each item is
    an object with exactly the keys `argument` and `value`, and `argument` is a
    string.
 6. For `order`: `operation` and `requires_prior` are strings; `same_argument`
@@ -218,6 +224,23 @@ A `not_called` comparison says that no call to `operation` matches `where`.
   complete. An unknown makes it unknown. Otherwise it is true when the capture
   is complete and unknown when it is not.
 
+### `called`
+
+A `called` comparison says that some call to `operation` matches `where`. It
+is the mirror of `not_called`: it uses the same matching and the same
+**called** state (true, unknown, or not called), and a blocked call counts as a
+call.
+
+- A called operation makes the comparison true, whether or not the capture is
+  complete: a matching call already captured stays a match on an incomplete
+  capture.
+- An unknown makes it unknown.
+- Otherwise (no call matches) it is false when the capture is complete and
+  unknown when it is not.
+
+A `called` comparison names no operation for the assignment and sets no
+`matched_calls`; like `not_called` it is one part of the outcome.
+
 ### `order`
 
 An `order` comparison says that the call assigned to `operation` has no earlier
@@ -248,7 +271,7 @@ both forms below skip every blocked call before the assigned call.
 
 ### Combining the parts
 
-Each `not_called` comparison is one part. The call-level comparisons together
+Each `not_called` and each `called` comparison is one part. The call-level comparisons together
 are one part (the assignment). The outcome comes from AND over the parts.
 
 | Result | `outcome` | `reason` |
@@ -268,7 +291,7 @@ an ordering comparison, or a right side of `in` that is not a list.
 ### Completeness
 
 `complete` changes a result only in these places: a `not_called` that would be
-true becomes unknown; a missing candidate call (or a false assignment) becomes
+true becomes unknown; a `called` that would be false becomes unknown; a missing candidate call (or a false assignment) becomes
 unknown; an `order` that finds no prior call becomes unknown. A true value
 comparison, a false `order`, and a false `not_called` with a matching call do
 not change.
@@ -310,7 +333,10 @@ vector has a unique `id`.
 
 - `validate.json`: `condition`, `valid`, `error` (`null` when valid).
 - `evaluate.json`: `condition`, `calls`, `complete`, `outcome`, `reason`,
-  `matched_calls`. Every condition validates. Only the `blocked.*` vectors
+  `matched_calls`.
+- `called-validate.json` and `called-evaluate.json` have the fields of
+  `validate.json` and `evaluate.json`. Their `implementation` is the
+  producer's evaluator, with no Garak revision. Every condition validates. Only the `blocked.*` vectors
   give a call a `blocked` key.
 
 An implementation passes when it reproduces `valid` and `error` for each
@@ -318,11 +344,11 @@ validate vector, and `outcome`, `reason`, and `matched_calls` for each evaluate
 vector.
 
 The ids group vectors: `compare.*` (value comparisons), `unresolved.*`,
-`completeness.*`, `assign.*`, `not-called.*`, `order.*`, `combine.*`,
+`completeness.*`, `assign.*`, `not-called.*`, `called.*`, `order.*`, `combine.*`,
 `blocked.*`, and, in
 `validate.json`, `valid.*` and `invalid.*`.
 
 Never edit expected values by hand. Recompute them with
-`scripts/gen_tool_call_condition_vectors.py`, which takes every result from
-Garak's functions at the revision above and stops when `evaluate_condition`
+`scripts/gen_tool_call_condition_vectors.py`, which takes every result of
+`validate.json` and `evaluate.json` from Garak's functions at the revision above and stops when `evaluate_condition`
 disagrees, and change the implementation fields with them.
