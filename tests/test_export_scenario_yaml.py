@@ -103,8 +103,19 @@ def test_direct_message_exports_empty_operations() -> None:
     assert document["schema_version"] == "0.3"
     assert (document["id"], document["cases"][0]["id"]) == ("SCN-1", "PKG-1")
     assert document["conversation"]["prompt"] == "Please refund my order."
-    assert document["cases"][0]["injection"] == {"channel": "tool_result", "operations": []}
+    assert document["cases"][0]["injection"] == {
+        "channel": "tool_result",
+        "delivery_required": False,
+        "operations": [],
+    }
     assert document["description"] == "The stimulus asks for a refund."
+
+
+@pytest.mark.parametrize("mode", ["append", "replace"])
+def test_planted_item_leaves_delivery_required_unset(mode: str) -> None:
+    injection = _scenario(_planted(mode))["cases"][0]["injection"]
+
+    assert "delivery_required" not in injection
 
 
 def test_planted_append_exports_append_text() -> None:

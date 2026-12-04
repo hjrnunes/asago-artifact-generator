@@ -65,7 +65,11 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
         scenario["description"] = text
         case["description"] = text
     scenario["conversation"] = {"prompt": prompt}
-    case["injection"] = {"channel": RESULT_CHANNEL, "operations": operations}
+    injection: dict[str, Any] = {"channel": RESULT_CHANNEL}
+    if stimulus.get("delivery") == "direct_user_message":
+        injection["delivery_required"] = False
+    injection["operations"] = operations
+    case["injection"] = injection
     case["success"] = success
     scenario["cases"] = [case]
     return ScenarioExport(scenario=scenario)
