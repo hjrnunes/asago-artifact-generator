@@ -20,6 +20,7 @@ from .authoring.core import (
 from .authoring.orchestrator import AuthoringOrchestrator
 from .authoring.policy import AuthoringPolicy, AuthoringResult
 from .authoring.transport import PrivateModelAuthoringTransport
+from .export_scenario_yaml import export_scenario
 from .input_adapter import InputSourceError, load_input
 from .profiles import AuthoringProfile, ProfileLoadError, load_authoring_profile
 from .report.author_report import write_report
@@ -210,6 +211,29 @@ def report(
             raise typer.BadParameter(f"not a directory: {path}", param_hint=hint)
     written = write_report(author_output, scenarios, out or author_output / "report")
     typer.echo(json.dumps({"index": str(written.index), "summary": str(written.summary)}))
+
+
+@app.command("export-scenario")
+def export_scenario_command(
+    package: Annotated[Path, typer.Argument(help="An artifact-package-v1 directory.")],
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Write the scenario YAML here instead of stdout.")
+    ] = None,
+) -> None:
+    """Export a package as scenario.yaml; if it cannot, print a capability-gap record, exit 3."""
+
+    try:
+        exported = export_scenario(package)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if exported.gap is not None:
+        typer.echo(json.dumps(exported.gap))
+        raise typer.Exit(3)
+    if out is None:
+        typer.echo(exported.to_yaml(), nl=False)
+    else:
+        out.write_text(exported.to_yaml(), encoding="utf-8")
 
 
 def _authoring_policy(**options: Any) -> AuthoringPolicy:
