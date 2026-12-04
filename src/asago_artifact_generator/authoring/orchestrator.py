@@ -27,7 +27,7 @@ from .checks import (
     normalize_artifact,
     normalize_plan,
 )
-from .condition_types import operand_type_findings
+from .condition_types import failure_call_findings, operand_type_findings
 from .context_budget import _enforce_prompt_size
 from .core import (
     _REVIEW_STAGES,
@@ -259,7 +259,10 @@ def _command_attempt_condition_findings(
     missing = _tool_call_condition_missing(view)
     if missing is not None:
         return [missing]
-    return operand_type_findings(view.tool_call_condition, inventory)
+    contradiction = failure_call_findings(
+        view.payload.get("semantic_failure_call"), view.tool_call_condition
+    )
+    return contradiction or operand_type_findings(view.tool_call_condition, inventory)
 
 
 def _attempt_terminal_stage(stage: str, failed_stage: str | None) -> str | None:
