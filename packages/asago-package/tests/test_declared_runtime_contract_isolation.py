@@ -20,9 +20,6 @@ SRC = LIBRARY / "src"
 BUILDER = "asago_package.declared_runtime_contract"
 APPLICATION = (
     "asago_artifact_generator",
-    "asago_bundle_core",
-    "asago_bundle_garak",
-    "asago_injection_spec",
     "yaml",
 )
 

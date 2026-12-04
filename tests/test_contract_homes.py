@@ -4,9 +4,9 @@ The producer's ``data/contracts/scenario-handoff/`` is the authority and
 ``scripts/sync_handoff_package_data.py`` copies it byte for byte into
 ``asago_contracts_core``'s package data, so the input adapter reads
 ``asago_contracts_core.CONTRACT_DIR`` and needs no repository mirror. The consumer still
-holds two kinds of root kit: the three contracts it owns (``execution-receipt``,
-``runtime-context`` and ``tool-bundle``), and the producer mirrors no
-package ships yet (``model-profile``, ``target-profile`` and ``tool-call-condition``).
+holds two kinds of root kit: the contract it owns (``runtime-context``), and the
+producer mirrors no package ships yet (``model-profile``, ``target-profile`` and
+``tool-call-condition``).
 Each mirror is the producer's kit byte for byte: the producer's ``data/contracts/`` is the
 only maintained source, and a test names every file that differs.
 
@@ -29,16 +29,14 @@ from asago_artifact_generator import input_adapter
 _REPO = Path(__file__).resolve().parents[1]
 _CONTRACTS = _REPO / "contracts"
 # The contracts this repository owns and publishes from its root kit.
-_AUTHORITIES = ("execution-receipt", "runtime-context", "tool-bundle")
+_AUTHORITIES = ("runtime-context",)
 # The producer contracts the consumer mirrors because no package ships them yet.
 _MIRRORS = ("model-profile", "target-profile", "tool-call-condition")
 # The Asago packages that live in another repository.
 _CROSS_REPOSITORY = (
     "asago-contracts-core",
     "asago-handoff",
-    "asago-injection-spec",
     "asago-package",
-    "asago-report-kit",
     "asago-target-discovery",
 )
 _PYPROJECTS = (_REPO / "pyproject.toml", *sorted((_REPO / "packages").glob("*/pyproject.toml")))
@@ -126,7 +124,7 @@ def test_every_cross_repository_asago_dependency_declares_a_version_range() -> N
                     checked.append((path, requirement))
                     assert ">=" in requirement and "<" in requirement, (path, requirement)
 
-    assert len(checked) >= 10
+    assert len(checked) >= 3
 
 
 def _requirement_names(document: dict) -> dict[str, str]:
@@ -176,10 +174,10 @@ def test_every_package_that_imports_the_contracts_core_declares_it() -> None:
     assert missing == []
 
 
-def test_the_scan_finds_the_adapters_core_imports() -> None:
+def test_the_scan_finds_the_package_librarys_core_imports() -> None:
     names = {
         path.name
-        for path in (_REPO / "packages" / "asago-bundle-core" / "src").rglob("*.py")
+        for path in (_REPO / "packages" / "asago-package" / "src").rglob("*.py")
         if _imports_core(path)
     }
 

@@ -13,10 +13,10 @@ from .support import target_inputs
 _HANDOFF = Path(__file__).resolve().parent / "fixtures" / "handoffs" / "refund-bound.json"
 
 
-def test_cli_exposes_generate_report_and_export_scenario():
+def test_cli_exposes_generate_and_export_scenario():
     group = typer.main.get_command(cli.app)
 
-    assert set(group.commands) == {"generate", "report", "export-scenario"}
+    assert set(group.commands) == {"generate", "export-scenario"}
 
 
 def test_run_hands_the_transport_factory_to_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:

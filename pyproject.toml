@@ -11,7 +11,6 @@ dependencies = [
     "asago-contracts-core>=0.1,<0.2",
     "asago-handoff>=0.1,<0.2",
     "asago-package>=0.1,<0.2",
-    "asago-report-kit>=0.1,<0.2",
     "pyyaml>=6.0",
     "jsonschema>=4.0",
     "openai>=1.0",
@@ -30,9 +29,6 @@ asago-artifact-generator = "asago_artifact_generator.cli:app"
 
 [dependency-groups]
 dev = [
-    "asago-bundle-core",
-    "asago-bundle-garak",
-    "asago-injection-spec>=0.1,<0.2",
     "pytest>=8.0",
     "ruff>=0.6",
 ]
@@ -64,14 +60,7 @@ asago-contracts-core = { path = "../asago-scenario-generator/packages/asago-cont
 # The producer-owned handoff contract: one validator and one condition-v1 evaluator
 # shared by the producer, this repository and the orchestrator.
 asago-handoff = { path = "../asago-scenario-generator/packages/asago-handoff", editable = true }
-asago-bundle-core = { workspace = true }
-asago-bundle-garak = { workspace = true }
-asago-injection-spec = { workspace = true }
 asago-package = { workspace = true }
-midojo-spec = { git = "https://github.com/hjrnunes/midojo.git", subdirectory = "packages/midojo-spec", rev = "466d24c9a7bd9c4dbff541f87ed576eb8b09bae7" }
-# The producer-owned report kit: the components every HTML report renders with. Declared by
-# name above; the path stays here.
-asago-report-kit = { path = "../asago-scenario-generator/packages/asago-report-kit", editable = true }
 # The producer app: the writer-to-reader pair test's in-process writer. Named by
 # the ``producer-pair`` dependency group only, so the default dev group never
 # needs this checkout.
@@ -93,21 +82,14 @@ src = [
     "src",
     "tests",
     "scripts",
-    "packages/asago-bundle-core/src",
-    "packages/asago-bundle-garak/src",
-    "packages/asago-injection-spec/src",
     "packages/asago-package/src",
 ]
-# MiDojo's fixture copies are byte for byte MiDojo's: its lock pins each sha256, and MiDojo
-# styles its own ``generate.py`` at its line length, so neither lint nor format reads them.
-extend-exclude = ["packages/asago-injection-spec/tests/fixtures/midojo"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The replay gate is development tooling in scripts/, outside the package.
 pythonpath = ["scripts"]
 norecursedirs = [
     ".*",
