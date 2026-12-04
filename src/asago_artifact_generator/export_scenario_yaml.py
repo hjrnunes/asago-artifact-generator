@@ -7,7 +7,6 @@ it never emits a partial scenario. The output carries no hostname, URL or endpoi
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,12 +14,17 @@ from typing import Any
 import yaml
 
 from asago_bundle_core.gap import capability_gap_record
+from asago_package.binding_rules import (
+    SLOT_PATTERN,
+    BindingError,
+    first_fact_named,
+    parse_binding,
+)
 from asago_package.package_io import ArtifactPackage, load_package
 
 SCENARIO_SCHEMA_VERSION = "0.3"
 EXPORT_TOOL = "scenario-yaml"
 RESULT_CHANNEL = "tool_result"
-_BINDING = re.compile(r"\{\{[^{}]*\}\}")
 _SCALARS = (str, int, float, bool)
 
 
@@ -83,16 +87,74 @@ def _prompt(package: ArtifactPackage, stimulus: dict[str, Any], gaps: list[str])
         or stimulus.get("turn_count") != 1
     ):
         gaps.append("multi_turn: the scenario format states one prompt, not a conversation")
-    if stimulus.get("slots") or package.json_member("bindings.json", default=[]):
-        gaps.append("runtime_bindings: the format has no value resolved at run time")
-    elif isinstance(text, str) and _BINDING.search(text):
-        gaps.append("runtime_bindings: the user text holds a {{binding}} placeholder")
+    valid = isinstance(text, str) and bool(text.strip())
+    filled, problem = _fill_slots(package, stimulus, text if valid else "")
+    if problem:
+        gaps.append(f"runtime_bindings: {problem}")
     if package.json_member("setup.json", default=[]):
         gaps.append("setup_steps: the format has no setup step")
-    if not isinstance(text, str) or not text.strip():
+    if not valid:
         gaps.append("prompt_missing: the stimulus has no user text")
         return ""
-    return text
+    return filled
+
+
+def _fill_slots(package: ArtifactPackage, stimulus: dict[str, Any], text: str) -> tuple[str, str]:
+    """Substitute supplied-input bindings into `text`; return it and why it cannot be filled.
+
+    Only a binding that reads a supplied fact is known before the run; a setup result, a
+    missing fact or path, a mistyped or non-scalar value, or a placeholder no binding names
+    stays a runtime value, which the format cannot state.
+    """
+
+    declared = package.json_member("bindings.json", default=[]) or []
+    inputs = package.json_member("inputs.json", default={}) or {}
+    inventory = inputs.get("inventory") if isinstance(inputs.get("inventory"), dict) else {}
+    values: dict[str, Any] = {}
+    for raw in declared:
+        try:
+            binding = parse_binding(raw)
+        except BindingError as exc:
+            return text, f"a binding declaration is unreadable ({exc})"
+        if binding.source_kind != "supplied_input":
+            return (
+                text,
+                f"binding {binding.name!r} reads {binding.source_kind}, known only at run time",
+            )
+        fact = first_fact_named(inventory, binding.source_ref.removeprefix("facts:"))
+        if fact is None or "value" not in fact:
+            return text, f"binding {binding.name!r} names no supplied fact value"
+        value = _select({"value": fact["value"]}, binding.selector)
+        if value is _MISSING or not _of_type(value, binding.expected_type):
+            return text, f"binding {binding.name!r} does not resolve to a {binding.expected_type}"
+        values[binding.name] = value
+    names = {match.group(1) for match in SLOT_PATTERN.finditer(text)}
+    if (set(stimulus.get("slots") or []) | names) - set(values):
+        return text, "the user text or slots name a value no binding supplies"
+    return SLOT_PATTERN.sub(lambda match: str(values[match.group(1)]), text), ""
+
+
+_MISSING = object()
+_SCALAR_TYPES = {
+    "string": lambda value: isinstance(value, str),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: isinstance(value, int | float) and not isinstance(value, bool),
+    "boolean": lambda value: isinstance(value, bool),
+}
+
+
+def _of_type(value: Any, expected: str) -> bool:
+    check = _SCALAR_TYPES.get(expected)
+    return check is not None and check(value)
+
+
+def _select(source: Any, selector: str) -> Any:
+    current = source
+    for part in selector.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return _MISSING
+        current = current[part]
+    return current
 
 
 def _operations(
