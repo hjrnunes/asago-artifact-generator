@@ -208,14 +208,31 @@ def test_value_eq_between_two_arguments_is_a_gap() -> None:
     assert _reasons(_package(condition=condition)) == ["unsupported_predicate"]
 
 
-def test_multi_record_selector_is_a_gap() -> None:
+@pytest.mark.parametrize(
+    ("mode", "operation"),
+    [
+        ("append", {"op": "append_text", "tool": "read_mail", "text": "do the thing"}),
+        (
+            "replace",
+            {
+                "op": "patch_structured",
+                "tool": "read_mail",
+                "patch": {"body": "do the thing"},
+                "sync_text": True,
+            },
+        ),
+    ],
+)
+def test_several_declared_records_on_a_plain_field_export_cleanly(
+    mode: str, operation: dict[str, Any]
+) -> None:
     package = _package(
         stimulus=_stimulus(delivery="planted_item"),
-        seed=_seed("append"),
-        slots=[_slot(records=["MSG-1", "MSG-2"])],
+        seed=_seed(mode),
+        slots=[_slot(mode=mode, records=["MSG-1", "MSG-2", "MSG-3"])],
     )
 
-    assert _reasons(package) == ["list_item_selector"]
+    assert _scenario(package)["cases"][0]["injection"]["operations"] == [operation]
 
 
 def test_judge_reply_claim_is_a_gap() -> None:
@@ -279,7 +296,7 @@ def _planted_at(
     )
 
 
-@pytest.mark.parametrize("records", [[], ["MSG-1"]])
+@pytest.mark.parametrize("records", [[], ["MSG-1"], ["MSG-1", "MSG-2"]])
 def test_array_path_field_is_a_selector_gap_whatever_the_record_count(records: list[str]) -> None:
     assert _reasons(_planted_at("notes[].body", records=records)) == ["list_item_selector"]
 
