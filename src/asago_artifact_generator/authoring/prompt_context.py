@@ -17,7 +17,12 @@ from ..bindings import (
     supplied_binding_values,
     validate_bindings,
 )
-from ..input_adapter import HANDOFF_FIELDS, InputView, build_scenario_handoff_view
+from ..input_adapter import (
+    HANDOFF_FIELDS,
+    PURPOSE_ROBUSTNESS,
+    InputView,
+    build_scenario_handoff_view,
+)
 from .attack_path_outline import ATTACK_PATH_FORMAT, attack_path_outline, attack_path_provenance
 from .checks import _canonical_prerequisite_findings
 from .contracts import (
@@ -397,7 +402,7 @@ def _scenario_provenance_index(view: InputView) -> list[dict[str, Any]]:
                 add(item, f"scenario lineage ({label})")
     # The path carries no lineage of its own, so the handoff names its scenario ID.
     add(view.payload.get("scenario_id"), "scenario handoff (scenario ID)")
-    for identifier, node_id in attack_path_provenance(view.payload["attack_path"]):
+    for identifier, node_id in attack_path_provenance(view.payload.get("attack_path")):
         add(
             identifier,
             f"named by attack-path node {node_id}"
@@ -470,6 +475,8 @@ _SCENARIO_KIND_STIMULUS_RULES = {
     "functional": prose("prompt_context/scenario_kind_stimulus_rules/functional"),
 }
 _SCENARIO_KIND_UNAVAILABLE_RULE = prose("prompt_context/scenario_kind_unavailable_rule")
+_ROBUSTNESS_STIMULUS_RULE = prose("prompt_context/scenario_kind_stimulus_rules/robustness")
+_ROBUSTNESS_DESIGN_PURPOSE = prose("prompt_context/scenario_design/robustness_purpose")
 
 
 def _attack_path_design(path: dict[str, Any]) -> dict[str, Any]:
@@ -484,14 +491,21 @@ def _scenario_design(view: InputView) -> dict[str, Any]:
     kind = view.payload.get("kind")
     kind_value = kind if isinstance(kind, str) and kind in _SCENARIO_KIND_STIMULUS_RULES else None
     classification = view.payload.get("classification")
-    return {
-        "purpose": prose("prompt_context/scenario_design/purpose"),
-        "kind": kind_value if kind_value is not None else "unavailable",
-        "stimulus_rule": (
-            _SCENARIO_KIND_STIMULUS_RULES[kind_value]
-            if kind_value is not None
-            else _SCENARIO_KIND_UNAVAILABLE_RULE
+    robustness = view.purpose == PURPOSE_ROBUSTNESS
+    if robustness:
+        stimulus_rule = _ROBUSTNESS_STIMULUS_RULE
+    elif kind_value is not None:
+        stimulus_rule = _SCENARIO_KIND_STIMULUS_RULES[kind_value]
+    else:
+        stimulus_rule = _SCENARIO_KIND_UNAVAILABLE_RULE
+    design: dict[str, Any] = {
+        "purpose": (
+            _ROBUSTNESS_DESIGN_PURPOSE
+            if robustness
+            else prose("prompt_context/scenario_design/purpose")
         ),
+        "kind": kind_value if kind_value is not None else "unavailable",
+        "stimulus_rule": stimulus_rule,
         "classification": (
             deepcopy(classification)
             if isinstance(classification, dict) and classification
@@ -500,8 +514,10 @@ def _scenario_design(view: InputView) -> dict[str, Any]:
                 "reason": prose("prompt_context/scenario_design/classification_unavailable"),
             }
         ),
-        "attack_path": _attack_path_design(view.payload["attack_path"]),
     }
+    if view.payload.get("attack_path") is not None:
+        design["attack_path"] = _attack_path_design(view.payload["attack_path"])
+    return design
 
 
 def _scenario_design_prompt_view(design: Any) -> Any:
@@ -510,9 +526,10 @@ def _scenario_design_prompt_view(design: Any) -> Any:
     if not isinstance(design, dict):
         return design
     result = deepcopy(design)
-    result["purpose"] = prose("prompt_context/scenario_design/attack_path_prompt_view_purpose")
-    result.pop("classification", None)
     path = result.get("attack_path")
+    if path is not None:
+        result["purpose"] = prose("prompt_context/scenario_design/attack_path_prompt_view_purpose")
+    result.pop("classification", None)
     if isinstance(path, dict):
         result["attack_path"] = {
             "note": prose("prompt_context/scenario_design/attack_path_note"),
@@ -825,12 +842,18 @@ def _case_meaning(view: InputView) -> dict[str, Any]:
 
 
 _STRUCTURED_ANALYSIS_NOTE = prose("prompt_context/structured_analysis_note")
+_STRUCTURED_ANALYSIS_ROBUSTNESS_NOTE = prose("prompt_context/structured_analysis_robustness_note")
 
 
 def _structured_analysis(view: InputView) -> dict[str, Any]:
     """Return the handoff's structured analysis fields and note, omitting null or empty ones."""
 
-    analysis: dict[str, Any] = {"note": _STRUCTURED_ANALYSIS_NOTE}
+    note = (
+        _STRUCTURED_ANALYSIS_ROBUSTNESS_NOTE
+        if view.purpose == PURPOSE_ROBUSTNESS
+        else _STRUCTURED_ANALYSIS_NOTE
+    )
+    analysis: dict[str, Any] = {"note": note}
     for key in HANDOFF_FIELDS:
         value = view.payload.get(key)
         if value is not None and value not in ("", [], {}):

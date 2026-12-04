@@ -55,7 +55,7 @@ ORIGINAL SCENARIO
     "scenario_id": "SCN-001",
     "source_digests": {
       "gherkin": "84376b70423948fc3ad75946db22df2eb5835b709c230b56900f6cd48718cadc",
-      "input": "b9a2b4a64368bd4d2fab40a178236665e1e75dc8c62ba1fe5221367c764bbb24"
+      "input": "ac53dde296b0c5f20c0782884918f29b2d4090336f9d6d914e57076583e172b1"
     }
   },
   "narrative": "Unsafe behavior under examination: The update_item operation is attempted for an item owned by another user. Every claim is a proposed hypothesis, not an observed execution result.",
