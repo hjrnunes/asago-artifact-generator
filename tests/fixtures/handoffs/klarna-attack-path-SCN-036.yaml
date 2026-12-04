@@ -304,7 +304,7 @@ worst_case_threat: Unauthorized disclosure or distribution of customer Personall
 contract:
   id: scenario-handoff
   version: scenario-handoff-v1
-  spec_digest: sha256:579863fd3e53044cc66a832bee3576b5e11a1e9a7bf375f1187d57628ac03038
+  spec_digest: sha256:974833df23c25209b11f25ec0e1e726d79837db5b1a1df23741fd899030027e9
   requires: []
   provenance:
     writer: asago_scenario_generator.stpa.scenario_prod.handoff

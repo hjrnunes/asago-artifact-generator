@@ -60,6 +60,8 @@ HANDOFF_FIELDS = (
     "worst_case_threat",
 )
 _HANDOFF_VERSION = InputKind.SCENARIO_HANDOFF_V1.value
+PURPOSE_ATTACK = "attack"
+PURPOSE_ROBUSTNESS = "robustness"
 
 
 class InputSourceError(ValueError):
@@ -139,6 +141,16 @@ class InputView:
 
         value = self.payload.get("tool_call_condition")
         return deepcopy(value) if value is not None else None
+
+    @property
+    def purpose(self) -> str:
+        """Return the handoff's purpose: ``attack`` unless it states ``robustness``."""
+
+        return (
+            PURPOSE_ROBUSTNESS
+            if self.payload.get("purpose") == PURPOSE_ROBUSTNESS
+            else PURPOSE_ATTACK
+        )
 
     @property
     def attack_shape(self) -> dict[str, Any] | None:
@@ -421,5 +433,7 @@ __all__ = [
     "ShapeVersionMalformed",
     "SourceSnapshot",
     "HANDOFF_FIELDS",
+    "PURPOSE_ATTACK",
+    "PURPOSE_ROBUSTNESS",
     "load_input",
 ]

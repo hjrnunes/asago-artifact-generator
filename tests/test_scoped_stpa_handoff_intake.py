@@ -98,7 +98,7 @@ class ScriptedStage5:
         system = kwargs.get("system_prompt", "")
         if "Adversary record" not in system:
             raise RuntimeError("no scripted reply")
-        indirect = "attack channel: `indirect`" in system
+        indirect = "attack channel: `indirect`" in system or "The channel is `indirect`" in system
         payload = {
             "adversary": {
                 "kind": "third_party_via_content" if indirect else "external_attacker",
@@ -195,11 +195,23 @@ def published_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def handoff_paths(published_run: Path) -> dict[str, list[Path]]:
+    """Return the published attack handoffs by channel; robustness handoffs are separate."""
+
     by_channel: dict[str, list[Path]] = {"direct": [], "indirect": []}
     for path in sorted(published_run.glob("*.yaml")):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        by_channel[document["attack_shape"]["channel"]].append(path)
+        if document.get("purpose", "attack") == "attack":
+            by_channel[document["attack_shape"]["channel"]].append(path)
     return by_channel
+
+
+@pytest.fixture(scope="module")
+def robustness_paths(published_run: Path) -> list[Path]:
+    return [
+        path
+        for path in sorted(published_run.glob("*.yaml"))
+        if yaml.safe_load(path.read_text(encoding="utf-8")).get("purpose") == "robustness"
+    ]
 
 
 # --- the consumer reads what the producer publishes ------------------------------------
@@ -489,3 +501,17 @@ def test_a_published_indirect_handoff_is_refused_before_any_model_call_without_t
     assert result.status == "failed"
     assert [finding.code for finding in result.findings] == ["shape_channel_unsupported"]
     assert transport.requests == []
+
+
+def test_a_published_robustness_handoff_loads_and_authors_offline(
+    robustness_paths: list[Path], tmp_path: Path
+) -> None:
+    assert robustness_paths, "the scoped run publishes no robustness handoff"
+    for path in robustness_paths:
+        view = load_input(path)
+        assert view.purpose == "robustness"
+        assert "attack_path" not in view.payload
+        assert view.payload.get("worst_case_threat") is None
+        assert view.attack_shape["turn_plan"][0]["speaker"] in {"benign_user", "attacker_user"}
+        context = build_scenario_handoff_view(view)
+        assert context["scenario_id"] == view.scenario_id
