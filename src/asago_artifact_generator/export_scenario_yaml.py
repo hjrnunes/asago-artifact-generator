@@ -119,7 +119,7 @@ def _operations(
         gaps.append(f"seed_slot_unknown: no seed slot {item.get('slot')!r} in the package")
         return []
     path = slot.get("field")
-    if len(slot.get("records") or []) > 1 or (isinstance(path, str) and "[]" in path):
+    if isinstance(path, str) and "[]" in path:
         gaps.append("list_item_selector: the format cannot select one record of a list")
         return []
     if item.get("mode") == "append":
