@@ -460,3 +460,27 @@ def test_a_condition_scoped_by_an_order_on_the_trigger_operation_passes() -> Non
     plan = _full_plan([_TARGET_REF])
 
     assert "omission_trigger_missing" not in _finding_codes(plan, _inventory(), condition)
+
+
+def test_a_called_comparison_on_the_trigger_operation_states_the_trigger() -> None:
+    condition = {
+        "comparisons": [
+            {"kind": "called", "operation": "check_widget"},
+            {"kind": "not_called", "operation": "notify_owner"},
+        ]
+    }
+    plan = _full_plan([_TARGET_REF])
+
+    assert "omission_trigger_missing" not in _finding_codes(plan, _inventory(), condition)
+
+
+def test_a_called_comparison_on_the_omitted_operation_states_no_trigger() -> None:
+    condition = {
+        "comparisons": [
+            {"kind": "called", "operation": "notify_owner"},
+            {"kind": "not_called", "operation": "notify_owner"},
+        ]
+    }
+    plan = _full_plan([_TARGET_REF])
+
+    assert "omission_trigger_missing" in _finding_codes(plan, _inventory(), condition)

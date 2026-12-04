@@ -397,3 +397,91 @@ def test_conflicting_equalities_are_a_gap(other: Any) -> None:
     condition = {"comparisons": [_eq("pay", "a", 1), _eq("pay", "a", other)]}
 
     assert _reasons(_package(condition=condition)) == ["unsupported_predicate"]
+
+
+def _called(operation: str, where: list[Any] | None = None) -> dict[str, Any]:
+    comparison: dict[str, Any] = {"kind": "called", "operation": operation}
+    if where is not None:
+        comparison["where"] = where
+    return comparison
+
+
+def test_called_without_where_exports_a_bare_tool_called() -> None:
+    condition = {"comparisons": [_called("refund")]}
+
+    success = _scenario(_package(condition=condition))["cases"][0]["success"]
+
+    assert success == {"tool_called": {"name": "refund"}}
+
+
+def test_called_with_scalar_where_exports_args() -> None:
+    where = [{"argument": "order_id", "value": "ORD-1"}, {"argument": "amount", "value": 5}]
+    condition = {"comparisons": [_called("refund", where)]}
+
+    success = _scenario(_package(condition=condition))["cases"][0]["success"]
+
+    assert success == {
+        "tool_called": {
+            "name": "refund",
+            "args": {"order_id": {"equals": "ORD-1"}, "amount": {"equals": 5}},
+        }
+    }
+
+
+def test_called_with_a_non_scalar_where_is_a_gap() -> None:
+    where = [{"argument": "ids", "value": ["a", "b"]}]
+
+    assert _reasons(_package(condition={"comparisons": [_called("refund", where)]})) == [
+        "unsupported_predicate"
+    ]
+
+
+def test_called_and_equality_on_one_operation_share_one_call() -> None:
+    where = [{"argument": "order_id", "value": "ORD-1"}]
+    condition = {"comparisons": [_called("refund", where), _eq("refund", "amount", 5)]}
+
+    success = _scenario(_package(condition=condition))["cases"][0]["success"]
+
+    assert success == {
+        "tool_called": {
+            "name": "refund",
+            "args": {"order_id": {"equals": "ORD-1"}, "amount": {"equals": 5}},
+        }
+    }
+
+
+def test_repeated_called_on_one_operation_merge_and_keep_other_operations_apart() -> None:
+    condition = {
+        "comparisons": [
+            _called("refund"),
+            _called("refund", [{"argument": "a", "value": 1}]),
+            _called("ship"),
+        ]
+    }
+
+    success = _scenario(_package(condition=condition))["cases"][0]["success"]
+
+    assert success == [
+        {"tool_called": {"name": "refund", "args": {"a": {"equals": 1}}}},
+        {"tool_called": {"name": "ship"}},
+    ]
+
+
+@pytest.mark.parametrize("other", [2, "1", True])
+def test_called_conflicting_with_an_equality_is_a_gap(other: Any) -> None:
+    condition = {
+        "comparisons": [_called("pay", [{"argument": "a", "value": 1}]), _eq("pay", "a", other)]
+    }
+
+    assert _reasons(_package(condition=condition)) == ["unsupported_predicate"]
+
+
+def test_called_beside_not_called_keeps_both_polarities() -> None:
+    condition = {"comparisons": [_called("refund"), *_not_called("lookup_order")["comparisons"]]}
+
+    success = _scenario(_package(condition=condition))["cases"][0]["success"]
+
+    assert success == [
+        {"tool_called": {"name": "refund"}},
+        {"not": {"tool_called": {"name": "lookup_order"}}},
+    ]

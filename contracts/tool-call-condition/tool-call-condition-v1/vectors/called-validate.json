@@ -1,0 +1,27 @@
+{
+  "contract": "tool-call-condition",
+  "version": "tool-call-condition-v1",
+  "implementation": {"repository": "asago-scenario-generator", "module": "packages/asago-contracts-core/src/asago_contracts_core/condition_eval.py", "function": "validate_condition"},
+  "vectors": [
+    {"id": "called.valid.without-where", "condition": {"comparisons": [{"kind": "called", "operation": "a"}]}, "valid": true, "error": null},
+    {"id": "called.valid.empty-where", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": []}]}, "valid": true, "error": null},
+    {"id": "called.valid.where", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"argument": "x", "value": 1}, {"argument": "y", "value": null}]}]}, "valid": true, "error": null},
+    {"id": "called.valid.empty-name", "condition": {"comparisons": [{"kind": "called", "operation": ""}]}, "valid": true, "error": null},
+    {"id": "called.valid.with-other-kinds", "condition": {"comparisons": [{"kind": "value", "left": {"source": "argument", "operation": "a", "argument": "x"}, "op": "eq", "right": {"source": "literal", "value": 1}}, {"kind": "called", "operation": "a"}, {"kind": "not_called", "operation": "b"}, {"kind": "order", "operation": "b", "requires_prior": "a"}]}, "valid": true, "error": null},
+    {"id": "called.invalid.missing-operation", "condition": {"comparisons": [{"kind": "called"}]}, "valid": false, "error": "comparisons[0] is missing ['operation']"},
+    {"id": "called.invalid.operation-number", "condition": {"comparisons": [{"kind": "called", "operation": 5}]}, "valid": false, "error": "comparisons[0].operation is not a string"},
+    {"id": "called.invalid.operation-null", "condition": {"comparisons": [{"kind": "called", "operation": null}]}, "valid": false, "error": "comparisons[0].operation is not a string"},
+    {"id": "called.invalid.unknown-key", "condition": {"comparisons": [{"kind": "called", "operation": "a", "requires_prior": "a"}]}, "valid": false, "error": "comparisons[0] has unknown keys ['requires_prior']"},
+    {"id": "called.invalid.same-argument", "condition": {"comparisons": [{"kind": "called", "operation": "a", "same_argument": "x"}]}, "valid": false, "error": "comparisons[0] has unknown keys ['same_argument']"},
+    {"id": "called.invalid.where-null", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": null}]}, "valid": false, "error": "comparisons[0].where is not a list"},
+    {"id": "called.invalid.where-object", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": {}}]}, "valid": false, "error": "comparisons[0].where is not a list"},
+    {"id": "called.invalid.where-item-string", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": ["x"]}]}, "valid": false, "error": "comparisons[0].where[0] is not an object"},
+    {"id": "called.invalid.where-item-missing-value", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"argument": "x"}]}]}, "valid": false, "error": "comparisons[0].where[0] is missing ['value']"},
+    {"id": "called.invalid.where-item-missing-argument", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"value": 1}]}]}, "valid": false, "error": "comparisons[0].where[0] is missing ['argument']"},
+    {"id": "called.invalid.where-item-unknown-key", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"argument": "x", "value": 1, "op": "eq"}]}]}, "valid": false, "error": "comparisons[0].where[0] has unknown keys ['op']"},
+    {"id": "called.invalid.where-item-argument-number", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"argument": 5, "value": 1}]}]}, "valid": false, "error": "comparisons[0].where[0].argument is not a string"},
+    {"id": "called.invalid.where-second-item", "condition": {"comparisons": [{"kind": "called", "operation": "a", "where": [{"argument": "x", "value": 1}, null]}]}, "valid": false, "error": "comparisons[0].where[1] is not an object"},
+    {"id": "called.invalid.kind-case", "condition": {"comparisons": [{"kind": "Called", "operation": "a"}]}, "valid": false, "error": "comparisons[0] has unknown kind 'Called'"},
+    {"id": "called.invalid.index", "condition": {"comparisons": [{"kind": "value", "left": {"source": "argument", "operation": "a", "argument": "x"}, "op": "eq", "right": {"source": "literal", "value": 1}}, {"kind": "called", "operation": 5}]}, "valid": false, "error": "comparisons[1].operation is not a string"}
+  ]
+}

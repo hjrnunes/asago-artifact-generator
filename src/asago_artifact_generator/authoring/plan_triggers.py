@@ -212,7 +212,7 @@ def _condition_states_trigger(
     for comparison in comparisons if isinstance(comparisons, list) else []:
         if not isinstance(comparison, Mapping) or comparison.get("kind") == "not_called":
             continue
-        if comparison.get("kind") == "order":
+        if comparison.get("kind") in ("order", "called"):
             names = {comparison.get("operation")} if comparison.get("operation") else set()
         else:
             names = {
