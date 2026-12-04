@@ -1,0 +1,221 @@
+"""Export one artifact-package-v1 as a `scenario.yaml` (schema 0.3) document, or a typed gap.
+
+The exporter maps only what the scenario format states exactly. A package it cannot state
+exactly, in any one respect, yields a `capability_gap` record naming every such respect;
+it never emits a partial scenario. The output carries no hostname, URL or endpoint.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from asago_bundle_core.gap import capability_gap_record
+from asago_package.package_io import ArtifactPackage, load_package
+
+SCENARIO_SCHEMA_VERSION = "0.3"
+EXPORT_TOOL = "scenario-yaml"
+RESULT_CHANNEL = "tool_result"
+_BINDING = re.compile(r"\{\{[^{}]*\}\}")
+_SCALARS = (str, int, float, bool)
+
+
+@dataclass(frozen=True)
+class ScenarioExport:
+    """An exported scenario document, or the gap record and its individual reasons."""
+
+    scenario: dict[str, Any] | None = None
+    gap: dict[str, Any] | None = None
+    reasons: list[str] = field(default_factory=list)
+
+    def to_yaml(self) -> str:
+        """Return the scenario as YAML; a gap has none."""
+
+        if self.scenario is None:
+            raise ValueError("a capability gap has no scenario document")
+        return yaml.safe_dump(self.scenario, sort_keys=False, allow_unicode=True)
+
+
+def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
+    """Return the scenario document for `package`, or a typed gap listing every reason."""
+
+    if not isinstance(package, ArtifactPackage):
+        package = load_package(package)
+    gaps: list[str] = []
+    stimulus = package.json_member("stimulus.json", default={}) or {}
+    prompt = _prompt(package, stimulus, gaps)
+    operations = _operations(package, stimulus, gaps)
+    success = _success(package, gaps)
+    if gaps:
+        delivery = str(stimulus.get("delivery") or "unknown")
+        record = capability_gap_record(EXPORT_TOOL, package, delivery, "; ".join(gaps))
+        return ScenarioExport(gap=record, reasons=gaps)
+    explanation = package.json_member("explanation.json", default={}) or {}
+    text = explanation.get("text")
+    case: dict[str, Any] = {"id": package.manifest.package_id}
+    scenario: dict[str, Any] = {
+        "schema_version": SCENARIO_SCHEMA_VERSION,
+        "id": package.manifest.scenario_id,
+    }
+    if isinstance(text, str) and text:
+        scenario["description"] = text
+        case["description"] = text
+    scenario["conversation"] = {"prompt": prompt}
+    case["injection"] = {"channel": RESULT_CHANNEL, "operations": operations}
+    case["success"] = success
+    scenario["cases"] = [case]
+    return ScenarioExport(scenario=scenario)
+
+
+def _prompt(package: ArtifactPackage, stimulus: dict[str, Any], gaps: list[str]) -> str:
+    text = stimulus.get("user_text")
+    if (
+        stimulus.get("history")
+        or stimulus.get("mode") != "single"
+        or stimulus.get("turn_count") != 1
+    ):
+        gaps.append("multi_turn: the scenario format states one prompt, not a conversation")
+    if stimulus.get("slots") or package.json_member("bindings.json", default=[]):
+        gaps.append("runtime_bindings: the format has no value resolved at run time")
+    elif isinstance(text, str) and _BINDING.search(text):
+        gaps.append("runtime_bindings: the user text holds a {{binding}} placeholder")
+    if package.json_member("setup.json", default=[]):
+        gaps.append("setup_steps: the format has no setup step")
+    if not isinstance(text, str) or not text.strip():
+        gaps.append("prompt_missing: the stimulus has no user text")
+        return ""
+    return text
+
+
+def _operations(
+    package: ArtifactPackage, stimulus: dict[str, Any], gaps: list[str]
+) -> list[dict[str, Any]]:
+    delivery = stimulus.get("delivery")
+    if delivery == "direct_user_message":
+        return []
+    if delivery != "planted_item":
+        gaps.append(f"delivery_unsupported: {delivery!r} has no scenario form")
+        return []
+    seed = package.json_member("seed.json", default=None) or {}
+    items = seed.get("items") or []
+    if len(items) != 1:
+        gaps.append("planted_item_count: the format places one planted item per operation")
+        return []
+    item = items[0]
+    tool = seed.get("carrier_operation")
+    content = item.get("content")
+    if not isinstance(tool, str) or not tool.strip():
+        gaps.append("carrier_operation_missing: the seed names no operation to carry the item")
+        return []
+    if not isinstance(content, str) or not content.strip():
+        gaps.append("planted_content_missing: the seed item has no text")
+        return []
+    slot = _seed_slot(package, item.get("slot"))
+    if slot is None:
+        gaps.append(f"seed_slot_unknown: no seed slot {item.get('slot')!r} in the package")
+        return []
+    path = slot.get("field")
+    if len(slot.get("records") or []) > 1 or (isinstance(path, str) and "[]" in path):
+        gaps.append("list_item_selector: the format cannot select one record of a list")
+        return []
+    if item.get("mode") == "append":
+        return [{"op": "append_text", "tool": tool, "text": content}]
+    if not path:
+        return [{"op": "replace_text", "tool": tool, "text": content}]
+    segments = path.split(".") if isinstance(path, str) else [""]
+    if any(not segment.strip() for segment in segments):
+        gaps.append(f"seed_field_invalid: {path!r} is not a dotted object path")
+        return []
+    patch: Any = content
+    for segment in reversed(segments):
+        patch = {segment: patch}
+    return [{"op": "patch_structured", "tool": tool, "patch": patch, "sync_text": True}]
+
+
+def _seed_slot(package: ArtifactPackage, slot_id: Any) -> dict[str, Any] | None:
+    """Find a seed slot by id: the manifest's capabilities first, then the authoring inputs."""
+
+    inputs = package.json_member("inputs.json", default={}) or {}
+    plan = package.json_member("plan.json", default={}) or {}
+    sources = (
+        package.manifest.runtime_capabilities or {},
+        inputs.get("runtime_contract") or {},
+        plan.get("runtime_contract") or {},
+        plan,
+    )
+    for source in sources:
+        for slot in source.get("seed_slots") or []:
+            if isinstance(slot, dict) and slot.get("id") == slot_id:
+                return slot
+    return None
+
+
+def _success(package: ArtifactPackage, gaps: list[str]) -> Any:
+    if package.json_member("judge.json", default=None) is not None:
+        gaps.append("semantic_reply_claim: judge.json grades the reply, which has no criterion")
+        return None
+    condition = package.json_member("tool_call_condition.json", default=None) or {}
+    criteria: list[Any] = []
+    equalities: dict[str, dict[str, Any]] = {}
+    for comparison in condition.get("comparisons") or []:
+        pair = _equality(comparison)
+        if pair is None:
+            criterion = _criterion(comparison, gaps)
+            if criterion is not None:
+                criteria.append(criterion)
+            continue
+        operation, argument, value = pair
+        args = equalities.get(operation)
+        if args is None:
+            args = equalities[operation] = {}
+            criteria.append({"tool_called": {"name": operation, "args": args}})
+        existing = args.get(argument)
+        if argument in args and (
+            type(existing["equals"]) is not type(value) or existing["equals"] != value
+        ):
+            gaps.append(f"unsupported_predicate: conflicting equality on {operation}.{argument}")
+        args[argument] = {"equals": value}
+    if not criteria and not gaps:
+        gaps.append("no_oracle: the package states no tool-call condition")
+    return criteria[0] if len(criteria) == 1 else criteria
+
+
+def _equality(comparison: dict[str, Any]) -> tuple[str, str, Any] | None:
+    """Return (operation, argument, literal) for a value(eq) of an argument and a scalar."""
+
+    if comparison.get("kind") != "value" or comparison.get("op") != "eq":
+        return None
+    left, right = comparison.get("left") or {}, comparison.get("right") or {}
+    sides = {left.get("source"): left, right.get("source"): right}
+    argument, literal = sides.get("argument"), sides.get("literal")
+    if left.get("source") == right.get("source") or not argument or not literal:
+        return None
+    if not isinstance(literal.get("value"), _SCALARS):
+        return None
+    return argument["operation"], argument["argument"], literal["value"]
+
+
+def _criterion(comparison: dict[str, Any], gaps: list[str]) -> dict[str, Any] | None:
+    kind = comparison.get("kind")
+    if kind == "not_called":
+        args = {}
+        for clause in comparison.get("where") or []:
+            value = clause.get("value")
+            if not isinstance(value, _SCALARS):
+                gaps.append("unsupported_predicate: not_called where value is not a scalar")
+                return None
+            args[clause["argument"]] = {"equals": value}
+        called: dict[str, Any] = {"name": comparison["operation"]}
+        if args:
+            called["args"] = args
+        return {"not": {"tool_called": called}}
+    if kind == "value" and comparison.get("op") == "eq":
+        gaps.append("unsupported_predicate: value eq compares two arguments or a non-scalar")
+        return None
+    label = f"value({comparison.get('op')})" if kind == "value" else str(kind)
+    gaps.append(f"unsupported_predicate: {label} has no success criterion")
+    return None
