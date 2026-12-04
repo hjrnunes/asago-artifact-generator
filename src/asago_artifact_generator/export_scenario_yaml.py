@@ -13,7 +13,6 @@ from typing import Any
 
 import yaml
 
-from asago_bundle_core.gap import capability_gap_record
 from asago_package.binding_rules import (
     SLOT_PATTERN,
     BindingError,
@@ -56,7 +55,15 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     success = _success(package, gaps)
     if gaps:
         delivery = str(stimulus.get("delivery") or "unknown")
-        record = capability_gap_record(EXPORT_TOOL, package, delivery, "; ".join(gaps))
+        record = {
+            "kind": "capability_gap",
+            "tool": EXPORT_TOOL,
+            "package_id": package.manifest.package_id,
+            "scenario_id": package.manifest.scenario_id,
+            "package_digest": package.manifest.manifest_digest,
+            "delivery": delivery,
+            "reason": "; ".join(gaps),
+        }
         return ScenarioExport(gap=record, reasons=gaps)
     explanation = package.json_member("explanation.json", default={}) or {}
     text = explanation.get("text")
