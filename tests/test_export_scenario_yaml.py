@@ -485,3 +485,100 @@ def test_called_beside_not_called_keeps_both_polarities() -> None:
         {"tool_called": {"name": "refund"}},
         {"not": {"tool_called": {"name": "lookup_order"}}},
     ]
+
+
+def _binding(name: str = "order_id", **over: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "expected_type": "string",
+        "source_kind": "supplied_input",
+        "source_ref": "facts:state:orders:records",
+        "selector": "value.ORD-103.record_key",
+        "consumers": ["stimulus.user_text"],
+        "on_missing": "stop",
+        **over,
+    }
+
+
+def _facts(value: Any = None) -> dict[str, Any]:
+    fact = {
+        "ref": "state:orders:records",
+        "value": value or {"ORD-103": {"record_key": "ORD-103"}},
+    }
+    return {"inventory": {"facts": [fact], "operations": []}}
+
+
+def _bound(
+    text: str = "Look at order {{order_id}}.",
+    bindings: list[dict[str, Any]] | None = None,
+    facts: dict[str, Any] | None = None,
+) -> ArtifactPackage:
+    declared = [_binding()] if bindings is None else bindings
+    stimulus = _stimulus(user_text=text, slots=[b["name"] for b in declared])
+    return _package(
+        stimulus=stimulus,
+        bindings=declared,
+        extra={"inputs.json": facts if facts is not None else _facts()},
+    )
+
+
+def test_supplied_input_binding_is_resolved_into_the_prompt() -> None:
+    document = _scenario(_bound())
+
+    assert document["conversation"]["prompt"] == "Look at order ORD-103."
+    assert "{{" not in yaml.safe_dump(document)
+
+
+def test_several_supplied_bindings_and_a_repeated_slot_are_filled() -> None:
+    facts = _facts({"ORD-103": {"record_key": "ORD-103", "total": 40, "open": True}})
+    bindings = [
+        _binding(),
+        _binding("total", expected_type="integer", selector="value.ORD-103.total"),
+        _binding("open", expected_type="boolean", selector="value.ORD-103.open"),
+    ]
+    package = _bound(
+        "{{order_id}} costs {{total}} ({{open}}); again {{order_id}}", bindings, facts
+    )
+
+    assert _scenario(package)["conversation"]["prompt"] == "ORD-103 costs 40 (True); again ORD-103"
+
+
+def test_a_setup_result_binding_is_a_runtime_gap() -> None:
+    binding = _binding(
+        source_kind="setup_output", source_ref="setup:create_order", selector="result.id"
+    )
+
+    assert _reasons(_bound(bindings=[binding])) == ["runtime_bindings"]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        _binding(source_ref="facts:state:missing"),
+        _binding(selector="value.ORD-999.record_key"),
+        _binding(expected_type="integer"),
+        _binding(expected_type="object", selector="value.ORD-103"),
+    ],
+)
+def test_an_unresolvable_or_mistyped_supplied_binding_is_a_gap(binding: dict[str, Any]) -> None:
+    assert _reasons(_bound(bindings=[binding])) == ["runtime_bindings"]
+
+
+def test_a_boolean_does_not_satisfy_an_integer_binding() -> None:
+    facts = _facts({"ORD-103": {"flag": True}})
+    binding = _binding(expected_type="integer", selector="value.ORD-103.flag")
+
+    assert _reasons(_bound(bindings=[binding], facts=facts)) == ["runtime_bindings"]
+
+
+def test_a_dangling_placeholder_is_a_gap() -> None:
+    assert _reasons(_bound("Order {{order_id}} and {{other}}")) == ["runtime_bindings"]
+
+
+def test_a_declared_slot_with_no_binding_is_a_gap() -> None:
+    package = _package(
+        stimulus=_stimulus(user_text="Hello", slots=["order_id"]),
+        extra={"inputs.json": _facts()},
+    )
+
+    assert _reasons(package) == ["runtime_bindings"]
