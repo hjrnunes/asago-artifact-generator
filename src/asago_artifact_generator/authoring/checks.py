@@ -1374,7 +1374,9 @@ def _stimulus_approach_findings(
         unexpected_field_findings(
             approach,
             ("request", "delivery", "history", RECORD_FIELD),
-            "unexpected stimulus_approach field",
+            "unexpected stimulus_approach field (the only fields are request, delivery, "
+            "history and planted_record_ref; history holds only the earlier turn texts, "
+            "so a note about them belongs in request or nowhere)",
             "stimulus_approach.",
         )
     )

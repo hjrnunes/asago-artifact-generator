@@ -17,6 +17,7 @@ from typing import Any
 from .core import Finding, _json_value_type, staged_findings
 
 CODE = "condition_operand_type_mismatch"
+FAILURE_CALL_CODE = "condition_contradicts_failure_call"
 _ORDERING_OPS = frozenset({"gt", "ge", "lt", "le"})
 _MEMBERSHIP_OPS = frozenset({"in", "not_in"})
 _NUMERIC_TYPES = frozenset({"integer", "number"})
@@ -37,6 +38,48 @@ def operand_type_findings(condition: Any, inventory: Mapping[str, Any]) -> list[
                 Finding(CODE, problem, f"tool_call_condition.comparisons[{index}]"),
             )
     return staged_findings(findings, "plan")
+
+
+def failure_call_findings(failure_call: Any, condition: Any) -> list[Finding]:
+    """Return a plan-stage finding when a missing-call failure has no condition that detects it.
+
+    A ``missing_call`` failure is an operation the agent never calls. Only a ``not_called``
+    comparison on that operation holds on a capture without it: every other comparison on the
+    operation needs a call to it, and a comparison on other operations cannot tell the
+    unsafe capture from the safe one that adds the call. A condition without that comparison
+    cannot detect the failure it is meant to score, and the producer owns it.
+    """
+
+    if not isinstance(failure_call, Mapping) or failure_call.get("kind") != "missing_call":
+        return []
+    operation = failure_call.get("operation_name")
+    comparisons = condition.get("comparisons") if isinstance(condition, Mapping) else None
+    if not isinstance(operation, str) or not isinstance(comparisons, list):
+        return []
+    if any(
+        isinstance(item, Mapping)
+        and item.get("kind") == "not_called"
+        and item.get("operation") == operation
+        for item in comparisons
+    ):
+        return []
+    kinds = ", ".join(
+        sorted({str(item.get("kind")) for item in comparisons if isinstance(item, Mapping)})
+    )
+    return staged_findings(
+        [
+            Finding(
+                FAILURE_CALL_CODE,
+                f"the handoff's failure is that {operation} is never called, but its tool-call "
+                f"condition has no not_called comparison on {operation} (it has: {kinds}); "
+                "no capture without the call can be detected and the call itself is the safe "
+                "behavior. The producer owns the condition.",
+                "tool_call_condition",
+                {"operation": operation, "comparison_kinds": sorted(kinds.split(", "))},
+            )
+        ],
+        "plan",
+    )
 
 
 def _comparison_problem(
@@ -160,4 +203,4 @@ def _declared_types(spec: Any) -> set[str]:
     return set()
 
 
-__all__ = ["CODE", "operand_type_findings"]
+__all__ = ["CODE", "FAILURE_CALL_CODE", "failure_call_findings", "operand_type_findings"]
