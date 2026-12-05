@@ -11,11 +11,13 @@ from asago_artifact_generator.authoring.journal import (
     CorrectionRecorded,
     DispatchRequested,
 )
-from asago_artifact_generator.authoring.orchestrator import (
-    AuthoringOrchestrator,
-    _staged,
-)
+from asago_artifact_generator.authoring.orchestrator import AuthoringOrchestrator
 from asago_artifact_generator.authoring.policy import AuthoringPolicy
+from asago_artifact_generator.authoring.transitions import (
+    failed_correction_stop,
+    staged,
+    stop_for_author_findings,
+)
 
 from .support import ScriptedAuthoringTransport
 
@@ -74,9 +76,7 @@ def test_orchestrator_rejects_invalid_arguments(
 def test_stop_for_author_findings_prefers_overflow_then_budget(
     codes: list[str], expected_status: str | None, expected_codes: list[str] | None
 ) -> None:
-    stop = AuthoringOrchestrator._stop_for_author_findings(
-        [Finding(code, "detail", "path") for code in codes]
-    )
+    stop = stop_for_author_findings([Finding(code, "detail", "path") for code in codes])
     if expected_status is None:
         assert stop is None
         return
@@ -85,11 +85,10 @@ def test_stop_for_author_findings_prefers_overflow_then_budget(
     assert [finding.code for finding in stop.findings] == expected_codes
 
 
-def test_failed_correction_stop_classifies_the_recorded_findings(tmp_path: Path) -> None:
-    orchestrator = _orchestrator(tmp_path)
+def test_failed_correction_stop_classifies_the_recorded_findings() -> None:
     pending = [Finding("plan_validation", "pending", "interpretation")]
 
-    unresolved = orchestrator._failed_correction_stop(pending)
+    unresolved = failed_correction_stop([], pending)
 
     assert (unresolved.status, unresolved.findings) == ("unresolved", tuple(pending))
 
@@ -97,15 +96,11 @@ def test_failed_correction_stop_classifies_the_recorded_findings(tmp_path: Path)
         Finding("plan_validation", "kept", "interpretation"),
         Finding("transport_failure", "provider down", "call1"),
     ]
-    orchestrator._findings.extend(recorded)
 
-    transport = orchestrator._failed_correction_stop(pending)
+    transport = failed_correction_stop(recorded, pending)
 
     assert (transport.status, transport.findings) == ("transport_failure", (recorded[1],))
-
-    orchestrator._findings.pop()
-
-    assert orchestrator._failed_correction_stop(pending).findings == (recorded[0],)
+    assert failed_correction_stop(recorded[:1], pending).findings == (recorded[0],)
 
 
 def _open(
@@ -169,7 +164,7 @@ def test_terminal_stage_uses_finding_stages_then_the_last_attempt(
     if attempt is not None:
         _open(orchestrator, *attempt)
 
-    findings = [_staged(Finding("code", "detail", path)) for path in finding_paths]
+    findings = [staged(Finding("code", "detail", path)) for path in finding_paths]
 
     assert orchestrator._terminal_stage(findings) == expected
 
@@ -186,10 +181,10 @@ def test_terminal_stage_reads_the_stage_not_the_path(tmp_path: Path) -> None:
 
 
 def test_staged_marks_only_stage_key_paths() -> None:
-    assert _staged(Finding("c", "d", "call2")).stage == "artifact"
-    assert _staged(Finding("c", "d", "tool_call_condition_status")).stage == "plan"
-    assert _staged(Finding("c", "d", "correction")).stage is None
-    assert _staged(Finding("c", "d", "runtime_bindings[0]", stage="plan")).stage is None
+    assert staged(Finding("c", "d", "call2")).stage == "artifact"
+    assert staged(Finding("c", "d", "tool_call_condition_status")).stage == "plan"
+    assert staged(Finding("c", "d", "correction")).stage is None
+    assert staged(Finding("c", "d", "runtime_bindings[0]", stage="plan")).stage is None
 
 
 def test_finish_without_attempts_or_findings_writes_nothing(tmp_path: Path) -> None:

@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ..contract_kit import ClaimLevel
 from ..failure_evidence import metadata_record
 from ..input_adapter import InputView
 from ..package_io import write_package
@@ -27,17 +26,12 @@ from .checks import (
     normalize_artifact,
     normalize_plan,
 )
-from .condition_types import failure_call_findings, operand_type_findings
 from .context_budget import _enforce_prompt_size
 from .core import (
     _REVIEW_STAGES,
     FINDING_STAGE_KEYS,
-    MAX_AUTHOR_CORRECTION_REQUESTS_PER_TASK,
-    MAX_AUTHORING_REQUESTS,
     MAX_RENDERED_PROMPT_BYTES,
-    MAX_REVIEW_REQUESTS_PER_TASK,
     ArtifactValidationError,
-    AuthoringError,
     AuthoringTransport,
     BudgetExceeded,
     Finding,
@@ -52,9 +46,7 @@ from .core import (
     _prompt_overflow_finding,
     _prompt_preflight_finding,
     _safe_error,
-    _safe_metadata,
     _sha256,
-    staged_findings,
 )
 from .correction import _render_correction_packet, build_correction_context
 from .journal import (
@@ -88,15 +80,13 @@ from .journal import (
     ValidationPassed,
     ValidationTransformed,
 )
-from .oracle_self_test import DEFECT_CODE, oracle_defect_findings
+from .oracle_self_test import oracle_defect_findings
 from .package_assembly import _package_from_responses, _persist_blocked_plan
 from .planted_item import planted_text_limit
 from .policy import (
     AuthoringBudget,
     AuthoringPolicy,
     AuthoringResult,
-    policy_max_dispatches,
-    policy_role_limits,
 )
 from .prompt_context import (
     _gate_condition,
@@ -105,7 +95,7 @@ from .prompt_context import (
     scenario_provenance_ids,
 )
 from .prompt_packets import build_call1_packet, build_call2_packet
-from .prompt_safety import assert_no_secrets, prompt_data_urls
+from .prompt_safety import prompt_data_urls
 from .response_decode import (
     _decode_stage_response,
     _response_parts,
@@ -116,7 +106,6 @@ from .review import (
     RejectedReviewResponse,
     _review_configuration_digest,
     _review_contract_digest,
-    _review_finding_to_finding,
     _review_packet_digests,
     _review_question_ids,
     _scope_review_response,
@@ -152,18 +141,32 @@ from .stage_loop import (
     _StageStop,
     step,
 )
+from .transitions import (
+    StopCorrection,
+    base_review_controls,
+    command_attempt_condition_findings,
+    correction_checks_not_run,
+    correction_gate,
+    crash_finding,
+    default_budget,
+    dispatch_attempt_indices,
+    failed_correction_stop,
+    handoff_claim_level,
+    initial_allowances,
+    policy_record,
+    preflight_stop,
+    result_status,
+    review_controls,
+    review_failure_statuses,
+    review_rejection,
+    secret_in,
+    semantic_finding_objects,
+    staged,
+    terminal_findings,
+    terminal_marker,
+    terminal_stage,
+)
 from .transport import RequestSession
-
-CRASH_FINDING_CODE = "authoring_crashed"
-_CRASH_MESSAGE_LIMIT = 200
-
-
-def _preflight_stop(exc: PromptPreflightError, stage: str) -> _StageStop:
-    """Return the stage stop for a prompt that failed its pre-dispatch checks."""
-
-    finding = _prompt_preflight_finding(exc, stage)
-    status = "prompt_overflow" if finding.code == "prompt_overflow" else "failed"
-    return _StageStop(status, (finding,))
 
 
 def _validate_orchestrator_arguments(
@@ -177,100 +180,6 @@ def _validate_orchestrator_arguments(
         raise ValueError("discovery_provenance must be a mapping")
     if not isinstance(policy, AuthoringPolicy):
         raise ValueError("policy must be an AuthoringPolicy instance")
-
-
-def _default_budget(policy: AuthoringPolicy) -> AuthoringBudget:
-    """Cover the policy's own closed worst case.
-
-    An explicitly supplied budget is honored as an earlier stop and never
-    raised to the policy maximum.
-    """
-
-    role_limits = policy_role_limits(policy)
-    return AuthoringBudget(
-        aggregate_limit=MAX_AUTHORING_REQUESTS,
-        task_limit=policy_max_dispatches(policy),
-        author_limit=max(MAX_AUTHOR_CORRECTION_REQUESTS_PER_TASK, role_limits["author"]),
-        review_limit=max(MAX_REVIEW_REQUESTS_PER_TASK, role_limits["reviewer"]),
-    )
-
-
-def _correction_checks_not_run(failed_stage: str) -> list[str]:
-    if failed_stage == "call1":
-        return ["plan_validation"]
-    return ["artifact_validation"]
-
-
-def _secret_in(decoded: dict[str, Any]) -> str | None:
-    """Return why a decoded response is rejected for carrying a secret, if it is."""
-
-    try:
-        assert_no_secrets(decoded)
-    except AuthoringError as exc:
-        return str(exc)
-    return None
-
-
-def _staged(finding: Finding) -> Finding:
-    """Mark a finding located at a stage key with that key's logical stage."""
-
-    return replace(finding, stage=FINDING_STAGE_KEYS.get(finding.path))
-
-
-def _handoff_claim_level(view: InputView) -> Any:
-    outcome = view.payload.get("safe_observable_outcome")
-    return outcome.get("claim_level") if isinstance(outcome, dict) else None
-
-
-def _tool_call_condition_missing(view: InputView) -> Finding | None:
-    """Return the terminal finding when a command-attempt package has no bound condition.
-
-    A command_attempt package is scored by a tool-call condition over captured
-    arguments; without a bound condition it has nothing to execute.
-    """
-
-    status = view.tool_call_condition_status
-    if status.get("status") == "bound":
-        return None
-    reason = status.get("reason")
-    detail = status.get("detail")
-    text = f"the handoff tool-call condition is {status.get('status')} ({reason})"
-    if detail:
-        text = f"{text}: {detail}"
-    details = {"status": status.get("status"), "reason": reason}
-    if detail:
-        details["detail"] = detail
-    return _staged(
-        Finding("tool_call_condition_missing", text, "tool_call_condition_status", details)
-    )
-
-
-def _command_attempt_condition_findings(
-    view: InputView, claim_level: Any, inventory: dict[str, Any]
-) -> list[Finding]:
-    """Return the findings that leave a command-attempt claim without a usable condition.
-
-    A condition that is missing, or whose value comparisons compare operand
-    types that cannot match, decides nothing; the model cannot repair either.
-    """
-
-    if claim_level != ClaimLevel.COMMAND_ATTEMPT:
-        return []
-    missing = _tool_call_condition_missing(view)
-    if missing is not None:
-        return [missing]
-    contradiction = failure_call_findings(
-        view.payload.get("semantic_failure_call"), view.tool_call_condition
-    )
-    return contradiction or operand_type_findings(view.tool_call_condition, inventory)
-
-
-def _attempt_terminal_stage(stage: str, failed_stage: str | None) -> str | None:
-    if stage in FINDING_STAGE_KEYS:
-        return FINDING_STAGE_KEYS[stage]
-    if stage == "correction":
-        return "plan" if failed_stage == "call1" else "artifact"
-    return None
 
 
 @dataclass(frozen=True)
@@ -333,10 +242,13 @@ class AuthoringOrchestrator:
         self.policy = policy
         self.review_model_profile = policy.review_model_profile
         # Policy and transport controls are fixed for the run.
-        self._policy_record = self._build_policy_record()
-        self._base_review_controls = self._build_base_review_controls()
+        sampling = getattr(transport, "sampling_controls", True)
+        self._policy_record = policy_record(policy, self.review_model_profile, sampling)
+        self._base_review_controls = base_review_controls(
+            self.review_model_profile, sampling, getattr(transport, "model", None)
+        )
         if budget is None:
-            budget = _default_budget(policy)
+            budget = default_budget(policy)
         self.budget = budget
         self._journal = AuthoringJournal(task_id, self.package_dir)
         self._journal.append(BudgetRecorded(self.budget.snapshot(self.task_id)))
@@ -372,13 +284,13 @@ class AuthoringOrchestrator:
                 _prompt_overflow_finding(exc, packet.stage), stage=FINDING_STAGE_KEYS.get(path)
             )
         elif isinstance(exc, BudgetExceeded):
-            finding = _staged(Finding("budget_exhausted", _safe_error(exc), path))
+            finding = staged(Finding("budget_exhausted", _safe_error(exc), path))
         elif isinstance(exc, PromptPreflightError) and not self._journal.dispatches():
             # The first request of the run has no earlier attempt to carry the
             # failure, so it ends like a packet-build preflight failure.
             finding = _prompt_preflight_finding(exc, packet.stage)
         else:
-            finding = _staged(Finding(failure_code, _safe_error(exc), path))
+            finding = staged(Finding(failure_code, _safe_error(exc), path))
         self._findings.append(finding)
         if finding.code in {"prompt_overflow", "budget_exhausted", "prompt_preflight"}:
             # These stops happen before dispatch: no ledger record or stage
@@ -457,9 +369,9 @@ class AuthoringOrchestrator:
     ) -> list[Finding]:
         """Record a response that did not decode and return its findings."""
 
-        checks_not_run = self._checks_skipped(_correction_checks_not_run(author_stage))
+        checks_not_run = self._checks_skipped(correction_checks_not_run(author_stage))
         if isinstance(exc, FramingError):
-            findings = [_staged(finding) for finding in exc.findings]
+            findings = [staged(finding) for finding in exc.findings]
             self._reject(
                 findings,
                 LedgerFindingsRecorded("framing_findings", tuple(findings)),
@@ -467,7 +379,7 @@ class AuthoringOrchestrator:
             )
             return findings
         if correction:
-            finding = _staged(Finding("correction_failed", str(exc), author_stage))
+            finding = staged(Finding("correction_failed", str(exc), author_stage))
             self._reject(
                 [finding],
                 LedgerFindingsRecorded("findings", (finding,)),
@@ -475,7 +387,7 @@ class AuthoringOrchestrator:
                 checks_not_run,
             )
             return [finding]
-        finding = _staged(Finding("response_parse_error", str(exc), author_stage))
+        finding = staged(Finding("response_parse_error", str(exc), author_stage))
         self._reject([finding], ParseFailed(str(exc)), checks_not_run)
         return [finding]
 
@@ -488,10 +400,10 @@ class AuthoringOrchestrator:
         author response after.
         """
 
-        secret = _secret_in(decoded)
+        secret = secret_in(decoded)
         if correction:
             if secret is not None:
-                finding = _staged(Finding("correction_failed", secret, author_stage))
+                finding = staged(Finding("correction_failed", secret, author_stage))
                 self._reject([finding], LedgerFindingsRecorded("findings", (finding,)))
                 return finding
             self._decoded_responses[f"correction-{author_stage}"] = decoded
@@ -504,7 +416,7 @@ class AuthoringOrchestrator:
         self._record_candidate_digest(decoded)
         if secret is None:
             return None
-        finding = _staged(Finding("secret_in_response", secret, author_stage))
+        finding = staged(Finding("secret_in_response", secret, author_stage))
         self._reject([finding])
         return finding
 
@@ -600,20 +512,18 @@ class AuthoringOrchestrator:
     def _dispatch_attempt_indices(self, packet: PromptPacket) -> tuple[int, int]:
         """Return the stage attempt index and the per-failed-stage correction index."""
 
-        stage_attempt_index = (
-            sum(1 for prior in self._journal.dispatches() if prior.packet.stage == packet.stage)
-            + 1
-        )
-        if packet.stage != "correction":
-            return stage_attempt_index, 0
         failed_stage = (
             packet.payload.get("failed_stage") if isinstance(packet.payload, dict) else None
         )
-        correction_index = (
-            sum(1 for prior in self._journal.corrections() if prior.failed_stage == failed_stage)
-            + 1
+        return dispatch_attempt_indices(
+            packet.stage,
+            stage_dispatches=sum(
+                1 for prior in self._journal.dispatches() if prior.packet.stage == packet.stage
+            ),
+            stage_corrections=sum(
+                1 for prior in self._journal.corrections() if prior.failed_stage == failed_stage
+            ),
         )
-        return stage_attempt_index, correction_index
 
     def _dispatch_model_identity(self) -> dict[str, Any]:
         """Return the requested model identity before the provider reports its own."""
@@ -858,8 +768,7 @@ class AuthoringOrchestrator:
     def _record_crash(self, exc: Exception) -> None:
         """Close the journal for an unhandled exception without masking it."""
 
-        detail = f"{type(exc).__name__}: {_safe_error(exc)[:_CRASH_MESSAGE_LIMIT]}"
-        finding = Finding(CRASH_FINDING_CODE, detail, "run", stage=self._active_stage)
+        finding = crash_finding(exc, self._active_stage)
         try:
             self._finish("failed", [finding])
         except Exception:  # noqa: BLE001 - the original exception is the one to surface
@@ -871,19 +780,11 @@ class AuthoringOrchestrator:
         inventory: dict[str, Any],
         runtime_contract: dict[str, Any],
     ) -> AuthoringResult:
-        policy = self.policy
-        self._allowances = {
-            "plan": policy.plan_max_corrections,
-            "artifact": policy.artifact_max_corrections,
-        }
-        self._review_revision_allowances = {
-            "plan": policy.plan_review_revisions,
-            "artifact": policy.artifact_review_revisions,
-        }
-        self._review_retry_allowances = {
-            "plan": policy.plan_review_retries,
-            "artifact": policy.artifact_review_retries,
-        }
+        (
+            self._allowances,
+            self._review_revision_allowances,
+            self._review_retry_allowances,
+        ) = initial_allowances(self.policy)
         self._record_allowances()
         self._review_status = {"plan": "not_requested", "artifact": "not_requested"}
         self._journal.append(
@@ -892,7 +793,7 @@ class AuthoringOrchestrator:
         )
         self._journal.flush()
         unusable = shape_refusal_findings(view, runtime_contract, inventory) or (
-            _command_attempt_condition_findings(view, _handoff_claim_level(view), inventory)
+            command_attempt_condition_findings(view, handoff_claim_level(view), inventory)
         )
         if unusable:
             return self._result("failed", None, unusable)
@@ -901,7 +802,7 @@ class AuthoringOrchestrator:
         )
         if isinstance(plan, _StageStop):
             return self._result(plan.status, None, plan.findings)
-        unusable = _command_attempt_condition_findings(view, _plan_claim_level(plan), inventory)
+        unusable = command_attempt_condition_findings(view, _plan_claim_level(plan), inventory)
         if unusable:
             self._record_failures(unusable)
             return self._result("failed", plan, unusable)
@@ -985,7 +886,7 @@ class AuthoringOrchestrator:
             author_packet=lambda: build_call1_packet(view, inventory, runtime_contract),
             normalize=normalize,
             checks=checks,
-            missing=_staged(Finding("call1_failed", "Call 1 did not return a plan", "call1")),
+            missing=staged(Finding("call1_failed", "Call 1 did not return a plan", "call1")),
             review_packet=(
                 (
                     lambda candidate, prior, rejected: build_plan_review_packet(
@@ -1034,7 +935,7 @@ class AuthoringOrchestrator:
             author_packet=lambda: build_call2_packet(view, plan, inventory, runtime_contract),
             normalize=normalize,
             checks=checks,
-            missing=_staged(
+            missing=staged(
                 Finding("call2_failed", "Call 2 did not return a valid artifact", "call2")
             ),
             review_packet=(
@@ -1090,7 +991,7 @@ class AuthoringOrchestrator:
             try:
                 packet = stage.author_packet()
             except PromptPreflightError as exc:
-                return AuthorStopped(_preflight_stop(exc, stage.author))
+                return AuthorStopped(preflight_stop(exc, stage.author))
             candidate, pending, raw = self._author(packet, stage)
             return Authored(candidate, tuple(pending), raw)
         if isinstance(action, Correct):
@@ -1127,43 +1028,33 @@ class AuthoringOrchestrator:
         """
 
         pending = pending or [stage.missing]
-        if stage.may_block:
-            blocked = self._decoded_responses.get(stage.author)
-            if _is_blocked_plan(blocked):
-                _persist_blocked_plan(self.package_dir, blocked)
-                return _StageStop("blocked")
-        stop = self._stop_for_author_findings(list(pending))
-        if stop is not None:
-            return stop
-        if not self._consume_allowance(stage.key, review_revision=review_driven):
-            return _StageStop(
-                "unresolved",
-                (
-                    *pending,
-                    self._allowance_exhausted_finding(stage.key, review_revision=review_driven),
-                ),
-            )
+        blocked = stage.may_block and _is_blocked_plan(self._decoded_responses.get(stage.author))
+        allowances = self._review_revision_allowances if review_driven else self._allowances
+        decision = correction_gate(
+            stage.key,
+            pending,
+            plan_blocked=blocked,
+            review_driven=review_driven,
+            remaining=allowances[stage.key],
+        )
+        if isinstance(decision, StopCorrection):
+            if decision.blocked:
+                _persist_blocked_plan(self.package_dir, self._decoded_responses[stage.author])
+            return decision.stop
+        allowances[stage.key] = decision.remaining
         self._record_allowances()
         corrected = self._correction(
             stage,
             failed_response=raw,
-            findings=list(pending),
+            findings=list(decision.findings),
             view=view,
             inventory=inventory,
             runtime_contract=runtime_contract,
-            allowance_kind="review_revision" if review_driven else "correction",
+            allowance_kind=decision.allowance_kind,
         )
         if corrected is None:
-            return self._failed_correction_stop(pending)
+            return failed_correction_stop(self._findings, pending)
         return corrected
-
-    def _failed_correction_stop(self, pending: Sequence[Finding]) -> _StageStop:
-        """Stop the stage after a correction that returned no candidate."""
-
-        stop = self._stop_for_author_findings(list(self._findings))
-        if stop is not None:
-            return stop
-        return _StageStop("unresolved", tuple(self._findings or pending))
 
     def _review_event(self, action: Review, stage: _Stage) -> StageEvent:
         """Dispatch the review packet ``action`` names and report its closed outcome.
@@ -1180,12 +1071,12 @@ class AuthoringOrchestrator:
         try:
             packet = stage.review_packet(action.candidate, action.prior_round, action.rejected)
         except PromptPreflightError as exc:
-            return ReviewStopped(_preflight_stop(exc, stage.review_stage))
+            return ReviewStopped(preflight_stop(exc, stage.review_stage))
         outcome = self._semantic_review(
             stage.key, packet, retries_dispatch=action.rejected_dispatch
         )
         return ReviewAnswered(
-            action.candidate, outcome, self._semantic_finding_objects(outcome, stage.key)
+            action.candidate, outcome, semantic_finding_objects(outcome, stage.key)
         )
 
     def _semantic_review(
@@ -1206,14 +1097,7 @@ class AuthoringOrchestrator:
             if retries_dispatch is not None and self._journal.open_dispatch() is not None:
                 self._record_review_retry(review_key, retries_dispatch)
             finding = self._record_dispatch_failure(exc, packet, started)
-            status = (
-                finding.code
-                if finding.code in {"prompt_overflow", "budget_exhausted"}
-                else "review_unavailable"
-            )
-            self._review_status[review_key] = (
-                "prompt_overflow" if status == "prompt_overflow" else "unavailable"
-            )
+            status, self._review_status[review_key] = review_failure_statuses(finding.code)
             return _ReviewOutcome(decision="", stop=_StageStop(status, (finding,)))
         if retries_dispatch is not None:
             self._record_review_retry(review_key, retries_dispatch)
@@ -1313,18 +1197,22 @@ class AuthoringOrchestrator:
         records that the allowance is exhausted.
         """
 
-        finding = _staged(Finding("review_unavailable", _safe_error(exc), packet.stage))
+        assert self._review_retry_allowances is not None
+        decision = review_rejection(
+            review_key,
+            packet.stage,
+            exc,
+            exc.findings,
+            retries_left=self._review_retry_allowances[review_key],
+        )
+        finding = decision.finding
         self._journal.append(LedgerFindingsRecorded("review_error", tuple(exc.findings)))
         self._set_review_evidence(
             status="unavailable",
             effective_controls=effective_controls,
             packet=packet,
         )
-        assert self._review_retry_allowances is not None
-        retry = self._review_retry_allowances[review_key] > 0
-        attempt_findings = staged_findings(exc.findings, FINDING_STAGE_KEYS[packet.stage])
-        if not retry:
-            attempt_findings.append(self._review_retry_exhausted_finding(review_key))
+        attempt_findings = list(decision.attempt_findings)
         self._record_failures(attempt_findings)
         failure = {
             "phase": "post_response",
@@ -1332,7 +1220,7 @@ class AuthoringOrchestrator:
             "detail": finding.detail,
         }
         self._journal.append(ReviewFailed(failure))
-        if retry:
+        if decision.retry:
             self._journal.flush()
             return _ReviewOutcome(
                 decision="",
@@ -1358,37 +1246,6 @@ class AuthoringOrchestrator:
         self._journal.append(ReviewRetryRecorded(rejected_dispatch))
         self._record_allowances()
 
-    @staticmethod
-    def _review_retry_exhausted_finding(stage: str) -> Finding:
-        return _staged(
-            Finding(
-                "review_retry_limit_exhausted",
-                f"{stage} review retry allowance is exhausted",
-                f"{stage}_review",
-            )
-        )
-
-    def _consume_allowance(self, stage: str, *, review_revision: bool = False) -> bool:
-        """Spend one correction from the named stage's independent allowance.
-
-        A revision requested by a semantic review spends the stage's separate
-        review-revision allowance; every other correction spends the stage
-        correction allowance.
-        """
-
-        allowances = self._review_revision_allowances if review_revision else self._allowances
-        assert allowances is not None
-        if allowances[stage] <= 0:
-            return False
-        allowances[stage] -= 1
-        return True
-
-    def _allowance_exhausted_finding(self, stage: str, *, review_revision: bool) -> Finding:
-        kind = "review revision" if review_revision else "correction"
-        return _staged(
-            Finding("correction_limit_exhausted", f"{stage} {kind} allowance is exhausted", stage)
-        )
-
     def _record_allowances(self) -> None:
         self._journal.append(
             AllowancesRecorded(
@@ -1406,85 +1263,15 @@ class AuthoringOrchestrator:
             )
         )
 
-    @staticmethod
-    def _stop_for_author_findings(findings: list[Finding]) -> _StageStop | None:
-        """Return the terminal run stop for transport, budget, or oracle failures."""
-
-        if any(finding.code == DEFECT_CODE for finding in findings):
-            # A correction keeps the plan and the producer's condition fixed, so
-            # no new example can change what the condition decides.
-            return _StageStop("failed", tuple(findings))
-        stop_findings = [
-            finding
-            for finding in findings
-            if finding.code
-            in {
-                "transport_failure",
-                "budget_exhausted",
-                "correction_dispatch_failed",
-                "prompt_overflow",
-            }
-        ]
-        if not stop_findings:
-            return None
-        for code in ("prompt_overflow", "budget_exhausted"):
-            matching = tuple(finding for finding in stop_findings if finding.code == code)
-            if matching:
-                return _StageStop(code, matching)
-        return _StageStop("transport_failure", tuple(stop_findings))
-
-    @staticmethod
-    def _semantic_finding_objects(
-        outcome: _ReviewOutcome,
-        stage: str,
-    ) -> tuple[Finding, ...]:
-        """Convert complete reviewer findings into typed stage findings."""
-
-        return tuple(_review_finding_to_finding(item, stage) for item in outcome.findings)
-
     def _effective_policy_record(self) -> dict[str, Any]:
         """Return the effective stage policy and reviewer controls record."""
 
         return dict(self._policy_record)
 
-    def _build_policy_record(self) -> dict[str, Any]:
-        policy = self.policy
-        record: dict[str, Any] = {
-            "plan_max_corrections": policy.plan_max_corrections,
-            "artifact_max_corrections": policy.artifact_max_corrections,
-            "plan_max_review_revisions": policy.plan_review_revisions,
-            "artifact_max_review_revisions": policy.artifact_review_revisions,
-            "plan_max_review_retries": policy.plan_review_retries,
-            "artifact_max_review_retries": policy.artifact_review_retries,
-            "review_plan": policy.review_plan,
-            "review_artifact": policy.review_artifact,
-            "review_model_profile": self.review_model_profile,
-            "max_retries": 0,
-        }
-        if getattr(self.transport, "sampling_controls", True):
-            record["review_temperature"] = 0
-        else:
-            record["sampling_controls"] = False
-        return record
-
     def _review_controls(self, controls: Any) -> dict[str, Any]:
         """Return redacted effective reviewer controls for durable evidence."""
 
-        return {**self._base_review_controls, **_safe_metadata(controls), "max_retries": 0}
-
-    def _build_base_review_controls(self) -> dict[str, Any]:
-        controls: dict[str, Any] = {
-            "review_model_profile": self.review_model_profile,
-            "max_retries": 0,
-        }
-        if getattr(self.transport, "sampling_controls", True):
-            controls["temperature"] = 0
-        else:
-            controls["sampling_controls"] = False
-        model = getattr(self.transport, "model", None)
-        if isinstance(model, str) and model.strip():
-            controls["model"] = model
-        return controls
+        return review_controls(self._base_review_controls, controls)
 
     def _set_review_evidence(
         self,
@@ -1536,8 +1323,7 @@ class AuthoringOrchestrator:
         assert self._review_retry_allowances is not None
         self._journal.append(ReviewStatusRecorded(dict(self._review_status)))
         self._record_allowances()
-        if any(finding.code == "prompt_overflow" for finding in findings):
-            status = "prompt_overflow"
+        status = result_status(status, findings)
         failure_evidence_path = self._finish(status, list(findings))
         return AuthoringResult(
             status=status,
@@ -1638,44 +1424,22 @@ class AuthoringOrchestrator:
         attempts = len(self._journal.dispatches())
         if not attempts and not findings:
             return None
-        terminal_findings = self._terminal_findings(status, findings)
+        closing = terminal_findings(status, findings, self._journal.latest_attempt_findings())
         self._journal.append(
             Finished(
                 status,
-                tuple(terminal_findings),
-                {
-                    "stage": self._terminal_stage(terminal_findings),
-                    "attempt_index": attempts - 1 if attempts else None,
-                    "reason": terminal_findings[-1].code if terminal_findings else status,
-                },
+                tuple(closing),
+                terminal_marker(status, closing, attempts, self._terminal_stage(closing)),
             )
         )
         return self._journal.flush()
 
-    def _terminal_findings(self, status: str, findings: list[Finding]) -> list[Finding]:
-        """Return the findings the terminal record carries for ``status``."""
-
-        if status == "accepted":
-            return []
-        crashed = [finding for finding in findings if finding.code == CRASH_FINDING_CODE]
-        if crashed:
-            return crashed
-        if status == "prompt_overflow":
-            # A correction overflow stops a request that never dispatched, so the
-            # latest attempt's findings belong to the response before it.
-            overflow = [finding for finding in findings if finding.code == "prompt_overflow"]
-            return overflow or list(findings)
-        return self._latest_attempt_findings(findings)
-
     def _terminal_stage(self, findings: list[Finding]) -> str | None:
         """Return the logical stage that produced the terminal outcome."""
 
-        for finding in reversed(findings):
-            if finding.stage is not None:
-                return finding.stage
         dispatches = self._journal.dispatches()
-        if dispatches:
-            return _attempt_terminal_stage(
-                dispatches[-1].packet.stage, self._journal.latest_failed_stage()
-            )
-        return None
+        return terminal_stage(
+            findings,
+            dispatches[-1].packet.stage if dispatches else None,
+            self._journal.latest_failed_stage() if dispatches else None,
+        )
