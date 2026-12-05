@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from asago_package.contract_kit import contract_dir
-from asago_package.declared_runtime_contract import (
+from asago_artifact_generator.contract_kit import contract_dir
+from asago_artifact_generator.declared_runtime_contract import (
     PLANTED_ITEM,
     RUNTIME_CONTRACT_VERSION,
     RuntimeContractViolation,
     declared_runtime_contract,
 )
-from asago_package.runtime_contract_spec import VERSION, read_runtime_contract
+from asago_artifact_generator.runtime_contract_spec import VERSION, read_runtime_contract
 
 SCHEMA_VERSION = "artifact-runtime-contract-v1"
 

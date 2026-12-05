@@ -1,6 +1,6 @@
 """The installed runtime-contract specs: identity, cases, and the reader refusals.
 
-``asago_package`` carries the authority copy of ``runtime-contract`` as package data, so the
+The ``contracts/runtime-contract`` kit is the authority copy of the contract, so the
 reader tests the installed spec, its cases, and its envelope.
 """
 
@@ -27,8 +27,8 @@ from asago_contracts_core import (
     write_envelope,
 )
 
-from asago_package.contract_kit import contract_dir
-from asago_package.runtime_contract_spec import (
+from asago_artifact_generator.contract_kit import contract_dir
+from asago_artifact_generator.runtime_contract_spec import (
     CONTRACT,
     CONTRACTS_DIR,
     VERSION,

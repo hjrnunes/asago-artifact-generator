@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from asago_package.package_io import load_package, write_package
+from asago_artifact_generator.package_io import load_package, write_package
 from tests.test_artifact_package_cases import _POLICY, _package_with
 
 

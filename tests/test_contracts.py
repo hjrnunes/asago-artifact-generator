@@ -1,4 +1,4 @@
-"""The three authority contract kits ride inside the library as package data.
+"""The three package authority contract kits live in the root kit directory.
 
 Each kit keeps its lock and byte-identical files, so the orchestrator's mirror check and the
 consumer's readers see the same digests they saw at the repository root.
@@ -13,16 +13,19 @@ from typing import Any
 
 import pytest
 
-import asago_package
-from asago_package.contract_kit import contract_dir, verify_contract_lock
-from asago_package.package_io import (
+from asago_artifact_generator.contract_kit import (
+    contract_dir,
+    contracts_root,
+    verify_contract_lock,
+)
+from asago_artifact_generator.package_io import (
     _ALLOWED_MEMBER_NAMES,
     PACKAGE_SCHEMA_VERSION,
     PackageIntegrityError,
     validate_artifact_package_contract,
 )
 
-CONTRACTS = Path(asago_package.__file__).resolve().parent / "contracts"
+CONTRACTS = contracts_root()
 LOCKS: dict[str, dict[str, str]] = {
     "artifact-package": {
         "authority": "asago-artifact-generator",
@@ -55,7 +58,7 @@ def _verify(root: Path, name: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(LOCKS))
-def test_each_authority_contract_is_package_data_with_a_verified_lock(name: str) -> None:
+def test_each_authority_contract_has_a_verified_lock(name: str) -> None:
     root = contract_dir(name)
 
     assert root.parent == CONTRACTS

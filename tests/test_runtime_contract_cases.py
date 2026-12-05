@@ -1,6 +1,6 @@
 """The runtime-contract kit: its schemas, cases, lock, and the loader that applies them.
 
-``asago-package`` owns ``contracts/runtime-contract/`` and ships it as package data. The
+This repository owns ``contracts/runtime-contract/`` and ships it as package data. The
 version directory holds the runtime spec, the cases and the docs; the loader reads a document
 through the installed spec set before the hand check that words a schema fault for the CLI.
 """
@@ -20,9 +20,9 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from asago_artifact_generator import runtime_contract
+from asago_artifact_generator.contract_kit import contract_dir
 from asago_artifact_generator.runtime_contract import RuntimeContractError, load_runtime_contract
-from asago_package.contract_kit import contract_dir
-from asago_package.runtime_contract_spec import (
+from asago_artifact_generator.runtime_contract_spec import (
     VERSION,
     installed_specs,
 )

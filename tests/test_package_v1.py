@@ -9,9 +9,9 @@ from typing import Any
 import jsonschema
 import pytest
 
+from asago_artifact_generator.contract_kit import contract_dir
 from asago_artifact_generator.input_adapter import InputView
-from asago_package.contract_kit import contract_dir
-from asago_package.package_io import (
+from asago_artifact_generator.package_io import (
     PackageIntegrityError,
     _manifest_digest,
     build_package,

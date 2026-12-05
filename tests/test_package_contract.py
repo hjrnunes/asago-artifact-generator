@@ -13,8 +13,8 @@ from typing import Any
 import jsonschema
 import pytest
 
-from asago_package import package_io
-from asago_package.contract_kit import contract_dir
+from asago_artifact_generator import package_io
+from asago_artifact_generator.contract_kit import contract_dir
 
 _PACKAGE = contract_dir("artifact-package")
 _PACKAGE_VERSION = "artifact-package-v1"

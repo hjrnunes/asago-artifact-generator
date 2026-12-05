@@ -47,9 +47,9 @@ from asago_artifact_generator.authoring.sequential_turns import (
     sequential_plan_findings,
 )
 from asago_artifact_generator.authoring.templates import prose
+from asago_artifact_generator.contract_kit import contract_dir
 from asago_artifact_generator.input_adapter import InputView
 from asago_artifact_generator.package_io import load_package
-from asago_package.contract_kit import contract_dir
 
 from .support import (
     ScriptedAuthoringTransport,

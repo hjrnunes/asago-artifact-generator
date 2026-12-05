@@ -42,6 +42,7 @@ from asago_artifact_generator.authoring.transport import (
     PrivateModelAuthoringTransport,
     RequestSession,
 )
+from asago_artifact_generator.contract_kit import contract_dir
 from asago_artifact_generator.failure_evidence import FAILURE_EVIDENCE_SCHEMA_VERSION
 from asago_artifact_generator.input_adapter import _framed_digest, load_input
 from asago_artifact_generator.package_io import (
@@ -49,8 +50,7 @@ from asago_artifact_generator.package_io import (
     tool_call_condition_bytes,
     write_package,
 )
-from asago_package.contract_kit import contract_dir
-from asago_package.runtime_contract_spec import write_runtime_contract
+from asago_artifact_generator.runtime_contract_spec import write_runtime_contract
 
 # A neutral producer tool-call condition: the record command exceeds its bound.
 NEUTRAL_TOOL_CALL_CONDITION = {

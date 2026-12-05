@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from asago_package.package_io import (
+from asago_artifact_generator.package_io import (
     PACKAGE_SCHEMA_VERSION,
     ArtifactPackage,
     PackageIntegrityError,

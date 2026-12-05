@@ -133,35 +133,30 @@ the group the module skips and names what it needs.
   stages; `prompt_context.py`, `prompt_packets.py`, `review.py`, and
   `correction.py` build prompts; `contracts.py` and `checks.py` hold response
   contracts and structural checks; `transport.py` is the provider client.
-- `src/asago_artifact_generator/binding_rules.py` and `bindings.py`: re-exports of the
-  binding and slot rules the `asago-package` member owns. `asago_package.binding_rules`
-  holds the rules authoring and package preparation share, and the one
+- `src/asago_artifact_generator/binding_rules.py` and `bindings.py`: the binding and slot
+  rules. `binding_rules` holds the rules authoring and package preparation share, and the one
   declaration-validation engine (`check_declarations`): a `BindingPolicy` names its
-  checks and their order, and each caller words the `Violation`s. `asago_package.bindings`
-  adds the binding sources and destinations. Authoring's policies sit beside its wording
-  (`asago_package.bindings.AUTHORING_POLICY`, `checks._FINDINGS_POLICY`); change a rule
-  in the engine, for both.
-- `src/asago_artifact_generator/package_io.py`: a re-export of the artifact-package-v1
-  writer and loader the `asago-package` member owns. The loader refuses any other schema
-  version, naming it.
+  checks and their order, and each caller words the `Violation`s. `bindings` adds the
+  binding sources and destinations. Authoring's policies sit beside its wording
+  (`bindings.AUTHORING_POLICY`, `checks._FINDINGS_POLICY`); change a rule in the engine,
+  for both.
+- `src/asago_artifact_generator/package_io.py`: the artifact-package-v1 writer, loader and
+  values. The loader refuses any other schema version, naming it.
 - `src/asago_artifact_generator/authoring/condition_eval.py`: a re-export of the
   tool-call-condition-v1 validator and evaluator the producer's
   `packages/asago-contracts-core` member owns (`asago_contracts_core.condition_eval`,
   re-exported as `asago_handoff.condition_eval`). Authoring's self-test,
   `tests/test_condition_eval.py` and the injection-spec compiler read it; orch's probe names
   the same module.
-- `packages/asago-package/`: the package library workspace member (`asago_package`), which
-  depends only on pydantic, jsonschema and `asago-contracts-core`. It owns `package_io` (the
-  writer, loader and values), the contract kit (canonical JSON, framed digests, schema
-  errors, lock checks, the package's own `contract_dir`), the `metadata_policy` secret
-  walker, and the binding and slot rules (`binding_rules`, plus authoring's `bindings`). It
-  ships the authority copies of `artifact-package`, `runtime-contract` and `capability-gap`
-  as package data under `src/asago_package/contracts/`, the only authority copies in this
-  repository; the app's `contract_dir` keeps serving the seven kits it still holds.
+- `src/asago_artifact_generator/contract_kit.py`: canonical JSON, framed digests, schema
+  errors, lock checks and `contract_dir`. Every contract kit lives under `contracts/`
+  (the wheel carries a copy that `contract_dir` finds after installation), including the
+  authority copies of `artifact-package`, `runtime-contract` and `capability-gap`.
   `runtime_contract_spec` reads every runtime contract through the installed spec set, and
   the app's loader and `declared_runtime_contract` both call it. That module builds a
-  declared target's runtime contract from the shared base; orch runs it in this
-  interpreter, and the producer holds no copy.
+  declared target's runtime contract from the shared base and keeps its writer string
+  `asago_package.declared_runtime_contract` verbatim for the contracts already written;
+  orch runs it in this interpreter, and the producer holds no copy.
 - `packages/asago-bundle-core/`: the tool-neutral core every tool adapter builds on (the
   `tool-bundle-v1` runtime spec, slot markers, the capability-gap
   record, `BundleError`, the `testing` package builders, the `mcp_records` readers of the
@@ -299,9 +294,6 @@ the group the module skips and names what it needs.
   outcomes, delivery facts and exposure items name their slots with `slot_key`,
   and verdicts carry `midojo-verdict-v1` in `schema_version`. Compile writes only
   `injection-spec.json`.
-- Each `packages/*` member runs in its own pytest session, for example
-  `uv run pytest packages/asago-bundle-core/tests -q` and
-  `uv run pytest packages/asago-package/tests -q`.
 - `tests/`: executable examples and regression coverage for the changed behavior.
 
 Finish the requested slice once its behavior and required checks pass. Report

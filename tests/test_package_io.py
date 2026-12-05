@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from asago_package import package_io
-from asago_package.contract_kit import canonical_json, contract_dir
-from asago_package.package_io import (
+from asago_artifact_generator import package_io
+from asago_artifact_generator.contract_kit import canonical_json, contract_dir
+from asago_artifact_generator.package_io import (
     PACKAGE_SCHEMA_VERSION,
     ArtifactPackage,
     PackageIntegrityError,

@@ -40,7 +40,7 @@ from asago_artifact_generator.bindings import (
     normalize_binding_declarations,
     supplied_binding_values,
 )
-from asago_package.contract_kit import contract_dir
+from asago_artifact_generator.contract_kit import contract_dir
 
 _ROOT = contract_dir("artifact-package") / "binding-cases"
 _CHECKS = ("declaration", "values", "slots")

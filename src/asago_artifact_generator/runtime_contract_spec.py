@@ -1,8 +1,8 @@
 """The installed ``runtime-contract`` spec: the reader every runtime contract goes through.
 
-``asago_package`` carries the authority copy of the contract as package data, so the version
+The ``contracts/runtime-contract`` kit is the authority copy of the contract, so the version
 directory this module loads is also the installed reader copy. The orchestrator writes one
-contract per target, :mod:`asago_package.declared_runtime_contract` builds a declared
+contract per target, :mod:`asago_artifact_generator.declared_runtime_contract` builds a declared
 target's contract, and ``generate --runtime-contract`` reads one; all three read it here.
 
 The installed runtime contract requires a self-identifying envelope. Writers stamp one
@@ -13,12 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from functools import cache
-from pathlib import Path
 from typing import Any
 
 from asago_contracts_core import ContractSpec, SpecSet, load_specs, write_envelope
 
-CONTRACTS_DIR = Path(__file__).resolve().parent / "contracts"
+from .contract_kit import contracts_root
+
+CONTRACTS_DIR = contracts_root()
 CONTRACT = "runtime-contract"
 VERSION = "artifact-runtime-contract-v1"
 

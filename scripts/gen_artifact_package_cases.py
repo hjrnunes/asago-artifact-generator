@@ -9,7 +9,7 @@ reader runs the same cases: ``valid/`` cases must load, and each
 metadata the closed policy accepts, and rejected metadata with the exact
 violation paths.
 
-The cases live in the ``asago-package`` member's ``contracts/artifact-package/``.
+The cases live in ``contracts/artifact-package/``.
 ``artifact-package-v1/`` holds the cases of the package version the writer writes.
 
 ``artifact-seed-v1/`` holds the cases of the seed member's schema, each one
@@ -35,7 +35,7 @@ import json
 import sys
 from typing import Any
 
-from asago_package.contract_kit import contract_dir
+from asago_artifact_generator.contract_kit import contract_dir
 
 CONTRACT_ROOT = contract_dir("artifact-package")
 PACKAGE = "artifact-package-v1"

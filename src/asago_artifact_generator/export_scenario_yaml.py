@@ -13,13 +13,13 @@ from typing import Any
 
 import yaml
 
-from asago_package.binding_rules import (
+from asago_artifact_generator.binding_rules import (
     SLOT_PATTERN,
     BindingError,
     first_fact_named,
     parse_binding,
 )
-from asago_package.package_io import ArtifactPackage, load_package
+from asago_artifact_generator.package_io import ArtifactPackage, load_package
 
 SCENARIO_SCHEMA_VERSION = "0.3"
 EXPORT_TOOL = "scenario-yaml"

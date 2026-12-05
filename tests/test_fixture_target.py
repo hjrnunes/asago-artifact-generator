@@ -25,7 +25,7 @@ import jsonschema
 import pytest
 import yaml
 
-from asago_package.contract_kit import contract_dir
+from asago_artifact_generator.contract_kit import contract_dir
 
 REPO = Path(__file__).resolve().parents[1]
 TARGET = REPO / "tests" / "fixtures" / "targets" / "piggybank"

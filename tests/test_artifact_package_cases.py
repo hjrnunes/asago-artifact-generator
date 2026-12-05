@@ -1,7 +1,7 @@
 """The consumer reader runs every artifact-package-v1 contract case.
 
-The cases live in the ``asago-package`` member's ``contracts/artifact-package/`` and the
-orchestrator reads the same files through that library. Each invalid case names a stable code;
+The cases live in ``contracts/artifact-package/`` and the orchestrator reads the same
+files. Each invalid case names a stable code;
 ``_MESSAGES`` maps the code to this reader's error wording, and
 ``_VERSION_MESSAGES`` names the wording the schema gives first.
 """
@@ -20,6 +20,7 @@ from jsonschema.exceptions import ValidationError
 
 from asago_artifact_generator.authoring.core import AuthoringError
 from asago_artifact_generator.authoring.prompt_safety import assert_no_secrets
+from asago_artifact_generator.contract_kit import contract_dir
 from asago_artifact_generator.metadata_policy import secret_metadata_paths
 from asago_artifact_generator.package_io import (
     ArtifactPackage,
@@ -29,7 +30,6 @@ from asago_artifact_generator.package_io import (
     load_package,
     validate_artifact_package_contract,
 )
-from asago_package.contract_kit import contract_dir
 
 _REPO = Path(__file__).resolve().parents[1]
 _ROOT = contract_dir("artifact-package")

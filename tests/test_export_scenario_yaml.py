@@ -10,7 +10,7 @@ import yaml
 
 from asago_artifact_generator.cli import app
 from asago_artifact_generator.export_scenario_yaml import export_scenario
-from asago_package.package_io import ArtifactPackage, build_package
+from asago_artifact_generator.package_io import ArtifactPackage, build_package
 
 DIGEST = "a" * 64
 CASE_KEYS = {"id", "description", "injection", "success"}

@@ -174,8 +174,7 @@ _NORMALIZING = (
     (checks, "_normalize_prerequisite_binding_consumers"),
     (checks, "_normalize_stimulus_slots"),
 )
-# The entry points live in the ``asago-package`` member; the app's modules re-export them.
-_MODULE_ROOTS = ("asago_artifact_generator", "asago_package")
+_MODULE_ROOTS = ("asago_artifact_generator",)
 
 
 def _count_normalizing_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:

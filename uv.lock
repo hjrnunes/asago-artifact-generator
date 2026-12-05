@@ -6,12 +6,6 @@ requires-python = ">=3.12"
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
-[manifest]
-members = [
-    "asago-artifact-generator",
-    "asago-package",
-]
-
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -50,10 +44,10 @@ source = { editable = "." }
 dependencies = [
     { name = "asago-contracts-core" },
     { name = "asago-handoff" },
-    { name = "asago-package" },
     { name = "jinja2" },
     { name = "jsonschema" },
     { name = "openai" },
+    { name = "pydantic" },
     { name = "pyyaml" },
     { name = "typer" },
 ]
@@ -78,10 +72,10 @@ producer-pair = [
 requires-dist = [
     { name = "asago-contracts-core", editable = "../asago-scenario-generator/packages/asago-contracts-core" },
     { name = "asago-handoff", editable = "../asago-scenario-generator/packages/asago-handoff" },
-    { name = "asago-package", editable = "packages/asago-package" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "jsonschema", specifier = ">=4.0" },
     { name = "openai", specifier = ">=1.0" },
+    { name = "pydantic", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'" },
@@ -132,29 +126,11 @@ requires-dist = [
 dev = [{ name = "pytest" }]
 
 [[package]]
-name = "asago-package"
-version = "0.1.0"
-source = { editable = "packages/asago-package" }
-dependencies = [
-    { name = "asago-contracts-core" },
-    { name = "jsonschema" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "asago-contracts-core", editable = "../asago-scenario-generator/packages/asago-contracts-core" },
-    { name = "jsonschema", specifier = ">=4.0" },
-    { name = "pydantic", specifier = ">=2.0" },
-]
-
-[[package]]
 name = "asago-scenario-generator"
 version = "0.1.0"
 source = { editable = "../asago-scenario-generator" }
 dependencies = [
     { name = "asago-contracts-core" },
-    { name = "asago-handoff" },
     { name = "jinja2" },
     { name = "jsonschema" },
     { name = "openai" },
@@ -166,11 +142,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "asago-contracts-core", editable = "../asago-scenario-generator/packages/asago-contracts-core" },
-    { name = "asago-handoff", editable = "../asago-scenario-generator/packages/asago-handoff" },
-    { name = "asago-target-discovery", marker = "extra == 'target-discovery'", editable = "../asago-scenario-generator/packages/asago-target-discovery" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "jsonschema", specifier = ">=4.0" },
-    { name = "mcp", marker = "extra == 'target-discovery'", specifier = ">=1.9.0,<2" },
     { name = "openai", specifier = ">=1.0" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -178,11 +151,10 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["dev", "target-discovery"]
+provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "asago-target-discovery", editable = "../asago-scenario-generator/packages/asago-target-discovery" },
     { name = "hypothesis", specifier = ">=6.164.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff" },

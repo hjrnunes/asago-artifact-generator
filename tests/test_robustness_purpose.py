@@ -27,7 +27,7 @@ from asago_artifact_generator.input_adapter import (
     InputView,
     load_input,
 )
-from asago_package.package_io import load_package
+from asago_artifact_generator.package_io import load_package
 
 from .support import (
     ScriptedAuthoringTransport,

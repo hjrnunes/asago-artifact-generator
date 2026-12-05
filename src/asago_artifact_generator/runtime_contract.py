@@ -1,6 +1,6 @@
 """Read the runtime contract that ``generate --runtime-contract`` supplies.
 
-The ``asago-package`` member owns the runtime-contract kit and its installed reader. The
+The runtime-contract kit and its installed reader live in this repository. The
 orchestrator writes one contract per target, and this loader takes every document through
 that reader before the hand-written check that words a schema fault for the CLI:
 
@@ -22,8 +22,8 @@ from asago_contracts_core import (
     UnknownFieldError,
 )
 
-from asago_package.contract_kit import contract_dir, first_schema_error, load_json_file
-from asago_package.runtime_contract_spec import VERSION, read_runtime_contract
+from asago_artifact_generator.contract_kit import contract_dir, first_schema_error, load_json_file
+from asago_artifact_generator.runtime_contract_spec import VERSION, read_runtime_contract
 
 from .contract_kit import parse_document, verify_contract_lock
 

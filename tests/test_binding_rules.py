@@ -12,14 +12,14 @@ from typing import Any
 
 import pytest
 
-from asago_package.binding_rules import (
+from asago_artifact_generator.binding_rules import (
     BindingError,
     RuntimeBinding,
     slot_names,
     validate_binding_declarations,
     validate_slot_references,
 )
-from asago_package.bindings import (
+from asago_artifact_generator.bindings import (
     AUTHORING_POLICY,
     BindingValidationError,
     validate_bindings,

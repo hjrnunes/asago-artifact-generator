@@ -443,16 +443,12 @@ Run the final broad gate once, after the last required execution:
 cd <consumer-repo-root>
 ./scripts/quality.sh
 uv run pytest tests/ -q
-for dir in packages/*/; do uv run pytest "${dir}tests" -q; done
 
 # Producer repository
 cd <producer-repo-root>
 ./scripts/quality.sh
 uv run pytest tests/ -q
 ```
-
-Each `packages/*` member runs in its own pytest session, so the loop starts one
-session per member.
 
 ## Setup
 
@@ -488,7 +484,7 @@ handoff:
 - `execution-target-profile-v1` JSON for the observed target inventory.
 - Optional `runtime-context.json` (`runtime-context-v1`, written by the orchestrator's discover stage) for state and read observations.
 - A target-free runtime contract (`artifact-runtime-contract-v1`). `generate` reads it through the
-  installed spec set in the `asago-package` member
+  installed spec set
   (`contracts/runtime-contract/`) and its lock before any model request, and
   stops at the first fault in path order:
   `runtime contract schema invalid at <path>: <reason>`. The contract requires
@@ -749,9 +745,9 @@ lists the unknown keys (sorted, at most 10, each cut to 64 characters). Three ch
 `semantic_digest`. Authoring does not accept native semantic scenario files, reference tasks, benchmark
 answers, or hand-built inventories.
 
-The consumer-owned artifact-package contract lives in the `asago-package` member at
-`packages/asago-package/src/asago_package/contracts/artifact-package/artifact-package-v1/`,
-which the member ships as package data. `asago_package.package_io.write_package`
+The consumer-owned artifact-package contract lives at
+`contracts/artifact-package/artifact-package-v1/`, which the wheel ships as package data.
+`asago_artifact_generator.package_io.write_package`
 writes a complete directory atomically, and `load_package` verifies its
 manifest, member paths, lengths, and digests before returning content. A
 manifest has no `detector_interface`, and a package has no `detector.py`.
@@ -782,7 +778,7 @@ Each package carries the scoring input for its plan's claim level:
 An `indirect` package also carries `seed.json` (`artifact-seed-v1`): the
 carrier operation and one item that names the seed slot, the record, the
 slot's `mode`, and the planted text as `content`.
-`packages/asago-package/src/asago_package/contracts/artifact-package/artifact-seed-v1/schema.json`
+`contracts/artifact-package/artifact-seed-v1/schema.json`
 defines the format.
 The schema states no length limit, because the slot's `max_chars` bounds the
 text.
@@ -1474,10 +1470,6 @@ uv run pytest tests/ -q
 ```
 
 The unit test suite is deterministic and does not require an LLM endpoint.
-Each workspace member runs in its own session, for example
-`uv run pytest packages/asago-package/tests -q` and
-`uv run pytest packages/asago-bundle-core/tests -q`.
-
 The injection-spec library's tests hold byte copies of MiDojo's own files
 (`packages/asago-injection-spec/tests/fixtures/midojo/injection_spec_document/`), and
 `packages/asago-injection-spec/tests/fixtures/midojo.lock` pins each copy's SHA-256
@@ -1495,10 +1487,10 @@ CI runs them with the rest of `tests/` and the member sessions.
 | --- | --- | --- | --- |
 | `model-profile`, `target-profile`, `tool-call-condition` | the producer's `data/contracts/` | `contracts/` | `tests/test_contract_homes.py` (needs the `producer-pair` group) |
 | `execution-receipt`, `tool-bundle` | `contracts/` | `asago-bundle-core` package data | each contract's test in `packages/asago-bundle-core/tests/` |
-| `artifact-package`, `runtime-contract`, `capability-gap` | `asago-package` package data | none | none |
+| `artifact-package`, `runtime-contract`, `capability-gap` | `contracts/` | none | `tests/test_contracts.py` |
 | `runtime-context` | `contracts/` | none | none |
 
-`tests/test_built_wheels.py` builds the root wheel, `asago-package`, `asago-bundle-core`
+`tests/test_built_wheels.py` builds the root wheel, `asago-bundle-core`
 and the producer packages they need, installs them into a fresh environment and reads
 every contract from a directory outside the checkouts. It compares each installed file
 with its source and names every file a wheel lacks. A wheel built from a checkout proves
@@ -1509,12 +1501,11 @@ that carries the injection-spec document contract has no installed-wheel test ye
 ## Project structure
 
 ```
-├── src/asago_artifact_generator/    # authoring, packages, CLI
-├── packages/asago-package/          # package library (workspace member): artifact-package-v1 writer and loader, binding rules, tool-call-condition evaluator, contract kit, and the authority copies of artifact-package, runtime-contract and capability-gap
+├── src/asago_artifact_generator/    # authoring, package IO, binding rules, CLI
 ├── packages/asago-bundle-core/      # shared adapter core (workspace member): the installed tool-bundle and execution-receipt specs, slots, package preparation, target config, conformance helper
 ├── packages/asago-bundle-garak/     # Garak adapter (workspace member): compile, instantiate, parse and the judge service
 ├── packages/asago-injection-spec/   # injection-spec library (workspace member): a planted_item package to one MiDojo injection spec and a sealed result to evidence
-├── contracts/                        # the three consumer-owned contracts and the three producer mirrors the app keeps; each contract keeps a version directory (spec.json, schema.json, cases/, README.md) and a lock over its files, the shared core ships scenario-handoff, and the package library ships artifact-package, runtime-contract and capability-gap
+├── contracts/                        # the three consumer-owned contracts and the three producer mirrors the app keeps; each contract keeps a version directory (spec.json, schema.json, cases/, README.md) and a lock over its files, the shared core ships scenario-handoff, and this repository holds artifact-package, runtime-contract and capability-gap
 ├── scripts/                          # quality, replay, budget and MiDojo lock tools
 ├── tools/fixture-generators/         # the Garak route's fixture generator, which runs the real probe in a Garak interpreter, and the episode judge verifier
 ├── tests/                            # unit tests
