@@ -8,6 +8,7 @@ from typing import Any, NoReturn
 
 import pytest
 
+from asago_artifact_generator.authoring import correction_stage as correction_module
 from asago_artifact_generator.authoring import orchestrator as orchestrator_module
 
 from .policy_support import NO_REVIEW, ONE_PLAN_CORRECTION, run_refund
@@ -61,7 +62,7 @@ def test_a_crash_after_a_failed_attempt_reports_the_crash_not_the_earlier_findin
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        orchestrator_module, "build_correction_context", _raising(RuntimeError("no context"))
+        correction_module, "build_correction_context", _raising(RuntimeError("no context"))
     )
 
     with pytest.raises(RuntimeError, match="no context"):

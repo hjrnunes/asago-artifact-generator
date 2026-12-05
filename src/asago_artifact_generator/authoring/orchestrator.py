@@ -7,81 +7,44 @@ request or recorded a finding.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..failure_evidence import metadata_record
 from ..input_adapter import InputView
 from ..package_io import write_package
-from .binding_repair import correction_repair_inputs
 from .checks import (
     NormalizedPlan,
-    _is_blocked_plan,
     _plan_claim_level,
     collect_artifact_findings,
     collect_plan_findings,
     normalize_artifact,
     normalize_plan,
 )
-from .context_budget import _enforce_prompt_size
 from .core import (
-    _REVIEW_STAGES,
-    FINDING_STAGE_KEYS,
-    MAX_RENDERED_PROMPT_BYTES,
     ArtifactValidationError,
     AuthoringTransport,
-    BudgetExceeded,
     Finding,
     FramingError,
-    PromptOverflowError,
     PromptPacket,
     PromptPreflightError,
-    ReviewResponse,
-    ReviewResponseError,
-    TransportResponse,
-    _canonical_json,
-    _prompt_overflow_finding,
-    _prompt_preflight_finding,
-    _safe_error,
-    _sha256,
 )
-from .correction import _render_correction_packet, build_correction_context
+from .correction_stage import CorrectionStage
+from .dispatch import DispatchRecording
 from .journal import (
-    AllowancesRecorded,
-    AttemptFailed,
     AuthoringJournal,
     BudgetRecorded,
-    CandidateDigested,
-    ChecksSkipped,
-    CorrectionRecorded,
     DecodedOutputRecorded,
-    DispatchErrored,
-    DispatchOpened,
-    DispatchRequested,
-    FailureControlsRecorded,
-    Finished,
     LedgerFindingsRecorded,
     ParseFailed,
     PolicyRecorded,
-    ResponseReturned,
-    ResponseUnavailable,
-    ReviewControlsRecorded,
-    ReviewDecided,
-    ReviewEvidenceRecorded,
-    ReviewFailed,
-    ReviewRetryRecorded,
     ReviewStatusRecorded,
-    RunFindingRecorded,
-    TransformationRecorded,
-    TransportRetried,
     ValidationPassed,
-    ValidationTransformed,
 )
 from .oracle_self_test import oracle_defect_findings
-from .package_assembly import _package_from_responses, _persist_blocked_plan
+from .package_assembly import _package_from_responses
 from .planted_item import planted_text_limit
 from .policy import (
     AuthoringBudget,
@@ -90,33 +53,22 @@ from .policy import (
 )
 from .prompt_context import (
     _gate_condition,
-    build_artifact_author_context,
-    build_plan_author_context,
     scenario_provenance_ids,
 )
 from .prompt_packets import build_call1_packet, build_call2_packet
-from .prompt_safety import prompt_data_urls
 from .response_decode import (
     _decode_stage_response,
     _response_parts,
 )
 from .review import (
-    REVIEW_FINDINGS_OMITTED,
     PriorReviewRound,
     RejectedReviewResponse,
-    _review_configuration_digest,
-    _review_contract_digest,
-    _review_packet_digests,
-    _review_question_ids,
-    _scope_review_response,
     build_artifact_review_packet,
     build_plan_review_packet,
-    parse_review_response,
-    review_packet_candidate,
-    review_truncation_findings,
 )
+from .review_stage import ReviewStage
+from .run_record import RunRecord
 from .sequential_turns import (
-    multi_turn_payload,
     sequential_artifact_findings,
     sequential_plan_findings,
 )
@@ -130,43 +82,26 @@ from .stage_loop import (
     CorrectionStopped,
     Halt,
     Review,
-    ReviewAnswered,
-    ReviewSkipped,
-    ReviewStopped,
     StageAction,
     StageEvent,
     StageLoopState,
     Started,
-    _ReviewOutcome,
     _StageStop,
     step,
 )
 from .transitions import (
-    StopCorrection,
     base_review_controls,
     command_attempt_condition_findings,
     correction_checks_not_run,
-    correction_gate,
     crash_finding,
     default_budget,
-    dispatch_attempt_indices,
-    failed_correction_stop,
     handoff_claim_level,
     initial_allowances,
     policy_record,
     preflight_stop,
-    result_status,
-    review_controls,
-    review_failure_statuses,
-    review_rejection,
     secret_in,
-    semantic_finding_objects,
     staged,
-    terminal_findings,
-    terminal_marker,
-    terminal_stage,
 )
-from .transport import RequestSession
 
 
 def _validate_orchestrator_arguments(
@@ -216,7 +151,7 @@ class _Stage:
         return f"{self.key}_review"
 
 
-class AuthoringOrchestrator:
+class AuthoringOrchestrator(DispatchRecording, CorrectionStage, ReviewStage, RunRecord):
     """Run target-free authoring under a stage-local correction policy.
 
     Each stage keeps its own correction allowance, deterministic checks
@@ -262,53 +197,6 @@ class AuthoringOrchestrator:
         self._transformations: list[Any] = []
         # The stage a crash is charged to; None until the first stage starts.
         self._active_stage: str | None = None
-
-    def _record_dispatch_failure(
-        self,
-        exc: Exception,
-        packet: PromptPacket,
-        started: float,
-        *,
-        path: str | None = None,
-        failure_code: str = "transport_failure",
-    ) -> Finding:
-        """Record a request that returned no response and return its finding.
-
-        ``path`` (default: the packet stage) locates a budget or provider
-        failure; a provider failure gets ``failure_code``.
-        """
-
-        path = packet.stage if path is None else path
-        if isinstance(exc, PromptOverflowError):
-            finding = replace(
-                _prompt_overflow_finding(exc, packet.stage), stage=FINDING_STAGE_KEYS.get(path)
-            )
-        elif isinstance(exc, BudgetExceeded):
-            finding = staged(Finding("budget_exhausted", _safe_error(exc), path))
-        elif isinstance(exc, PromptPreflightError) and not self._journal.dispatches():
-            # The first request of the run has no earlier attempt to carry the
-            # failure, so it ends like a packet-build preflight failure.
-            finding = _prompt_preflight_finding(exc, packet.stage)
-        else:
-            finding = staged(Finding(failure_code, _safe_error(exc), path))
-        self._findings.append(finding)
-        if finding.code in {"prompt_overflow", "budget_exhausted", "prompt_preflight"}:
-            # These stops happen before dispatch: no ledger record or stage
-            # attempt exists to annotate.
-            self._record_run_finding(finding)
-            return finding
-        if self._journal.open_dispatch() is not None:
-            if packet.stage in _REVIEW_STAGES:
-                self._record_unavailable_review_dispatch(exc, packet)
-            else:
-                self._journal.append(DispatchErrored(_safe_error(exc)))
-        self._record_unavailable_response(
-            reason="provider_failure",
-            detail=_safe_error(exc),
-            finding=finding,
-            elapsed_ms=(time.monotonic() - started) * 1000,
-        )
-        return finding
 
     def _author(
         self, packet: PromptPacket, stage: _Stage
@@ -438,311 +326,6 @@ class AuthoringOrchestrator:
         self._findings.extend(findings)
         self._journal.append(*events)
         self._record_failures(findings)
-
-    def _dispatch(self, packet: PromptPacket) -> TransportResponse | str | bytes:
-        self._journal.append(DispatchRequested(packet.stage))
-        # Reject an over-budget request before reserving an author/reviewer slot.
-        context_preflight = getattr(self.transport, "preflight_context_budget", None)
-        if callable(context_preflight):
-            context_preflight(packet)
-        role = "reviewer" if packet.stage in _REVIEW_STAGES else "author"
-        opened: list[int] = []
-        session = self._request_session(packet, role, opened)
-        try:
-            response = self.transport.complete(packet, session=session)
-        except Exception:
-            self._record_request_outcome(session)
-            if opened:
-                self._record_transport_failure_controls()
-            raise
-        self._record_request_outcome(session)
-        self._record_dispatch_response(opened[0], response)
-        self._journal.flush()
-        return response
-
-    def _request_session(
-        self, packet: PromptPacket, role: str, opened: list[int]
-    ) -> RequestSession:
-        """Return this dispatch's session; it reserves every physical request.
-
-        The transport asks the session before each attempt (first attempt,
-        transport retry, service-tier fallback).  The first reservation opens
-        the dispatch record and appends its index to *opened*, so a budget stop
-        before the first request leaves no dispatch event behind.  A later
-        request that the budget refuses makes the session refuse it.
-        """
-
-        return RequestSession(lambda _reason: self._reserve_physical_request(packet, role, opened))
-
-    def _record_request_outcome(self, session: RequestSession) -> None:
-        """Journal the physical requests the session sent after the first."""
-
-        for retry in session.outcome().retries:
-            self._journal.append(
-                TransportRetried(retry["attempt"], retry["retry_of"], retry.get("reason"))
-            )
-
-    def _reserve_physical_request(
-        self, packet: PromptPacket, role: str, opened: list[int]
-    ) -> bool:
-        """Reserve one physical request; report whether a request after the first may go.
-
-        The first request reserves before any ledger or evidence record
-        exists, so a budget stop raises and leaves no dispatch event behind;
-        its reservation then opens the dispatch.  A later request that the
-        budget refuses returns False.
-        """
-
-        if not opened:
-            self.budget.reserve(self.task_id, role=role)
-            opened.append(len(self._journal.dispatches()) + 1)
-            self._journal.append(
-                BudgetRecorded(self.budget.snapshot(self.task_id)),
-                self._dispatch_opened(packet, opened[0], role),
-            )
-            self._journal.flush()
-            return True
-        try:
-            self.budget.reserve(self.task_id, role=role)
-        except BudgetExceeded:
-            return False
-        self._journal.append(BudgetRecorded(self.budget.snapshot(self.task_id)))
-        return True
-
-    def _dispatch_attempt_indices(self, packet: PromptPacket) -> tuple[int, int]:
-        """Return the stage attempt index and the per-failed-stage correction index."""
-
-        failed_stage = (
-            packet.payload.get("failed_stage") if isinstance(packet.payload, dict) else None
-        )
-        return dispatch_attempt_indices(
-            packet.stage,
-            stage_dispatches=sum(
-                1 for prior in self._journal.dispatches() if prior.packet.stage == packet.stage
-            ),
-            stage_corrections=sum(
-                1 for prior in self._journal.corrections() if prior.failed_stage == failed_stage
-            ),
-        )
-
-    def _dispatch_model_identity(self) -> dict[str, Any]:
-        """Return the requested model identity before the provider reports its own."""
-
-        profile_alias = getattr(self.transport, "profile_name", None)
-        if not isinstance(profile_alias, str) or not profile_alias.strip():
-            profile_alias = None
-        requested_model = getattr(self.transport, "model", None)
-        if not isinstance(requested_model, str) or not requested_model.strip():
-            requested_model = None
-        return {
-            "profile_alias": profile_alias,
-            "requested_model": requested_model,
-            "returned_model": metadata_record(None, unavailable_reason="not_returned"),
-        }
-
-    def _dispatch_opened(
-        self, packet: PromptPacket, dispatch_index: int, role: str
-    ) -> DispatchOpened:
-        """Return the event that opens the ledger record and attempt of a dispatch."""
-
-        stage_attempt_index, correction_index = self._dispatch_attempt_indices(packet)
-        reviewed = packet.stage in _REVIEW_STAGES
-        return DispatchOpened(
-            dispatch_index=dispatch_index,
-            attempt_index=stage_attempt_index,
-            correction_index=correction_index,
-            role=role,
-            task_id=self.task_id,
-            packet=packet,
-            policy=self._effective_policy_record(),
-            model_identity=self._dispatch_model_identity(),
-            review=self._review_dispatch_fields(packet) if reviewed else None,
-            reviewed_candidate=review_packet_candidate(packet) if reviewed else None,
-        )
-
-    def _review_dispatch_fields(self, packet: PromptPacket) -> dict[str, Any]:
-        """Return the pending review fields that a review dispatch adds to its record."""
-
-        input_digest, candidate_digest = _review_packet_digests(packet)
-        effective_controls = self._review_controls(None)
-        return {
-            "reviewed_input_sha256": input_digest,
-            "reviewed_candidate_sha256": candidate_digest,
-            "candidate_bytes_sha256": candidate_digest,
-            "review": {
-                "status": "pending",
-                "prompt_version": packet.version,
-                "prompt_sha256": packet.sha256,
-                "reviewed_input_sha256": input_digest,
-                "reviewed_candidate_sha256": candidate_digest,
-                "candidate_bytes_sha256": candidate_digest,
-                "contract_sha256": _review_contract_digest(packet),
-                "configuration_sha256": _review_configuration_digest(
-                    effective_controls,
-                    self._effective_policy_record(),
-                ),
-                "effective_controls": effective_controls,
-            },
-        }
-
-    def _record_transport_failure_controls(self) -> None:
-        """Keep the controls a transport reports for a request that raised."""
-
-        last_controls = getattr(self.transport, "last_controls", None)
-        if isinstance(last_controls, dict):
-            self._journal.append(FailureControlsRecorded(last_controls))
-
-    def _record_dispatch_response(
-        self,
-        dispatch_index: int,
-        response: TransportResponse | str | bytes,
-    ) -> None:
-        """Record the returned model, raw bytes, usage, and controls of a response."""
-
-        provider_model = (
-            response.provider_model if isinstance(response, TransportResponse) else None
-        )
-        raw, usage, controls, response_capture = _response_parts(response)
-        raw_key = f"dispatch:{dispatch_index}"
-        self._raw_responses[raw_key] = raw
-        self._journal.append(
-            ResponseReturned(
-                raw_response_key=raw_key,
-                raw=raw,
-                usage=usage,
-                controls=controls,
-                response_capture=response_capture,
-                provider_model=provider_model,
-            )
-        )
-
-    def _correction(
-        self,
-        stage: _Stage,
-        *,
-        failed_response: bytes,
-        findings: list[Finding],
-        view: InputView,
-        inventory: dict[str, Any],
-        runtime_contract: dict[str, Any],
-        allowance_kind: str,
-    ) -> tuple[dict[str, Any] | None, list[Finding], bytes] | None:
-        """Replace one failed response in its original stage format.
-
-        The caller owns the stage-local allowance decision. A syntactically
-        valid candidate is returned with its validation findings.
-        ``allowance_kind`` records which stage allowance the caller spent on
-        the dispatched correction.
-        """
-
-        failed_stage = stage.author
-        packet = self._correction_packet(
-            failed_stage=failed_stage,
-            failed_response=failed_response,
-            findings=findings,
-            view=view,
-            inventory=inventory,
-            runtime_contract=runtime_contract,
-        )
-        if packet is None:
-            return None
-        started = time.monotonic()
-        try:
-            response = self._dispatch(packet)
-        except Exception as exc:
-            self._record_dispatch_failure(
-                exc,
-                packet,
-                started,
-                path=failed_stage,
-                failure_code="correction_dispatch_failed",
-            )
-            return None
-        raw = self._record_correction_response(
-            response,
-            failed_stage=failed_stage,
-            failed_response=failed_response,
-            allowance_kind=allowance_kind,
-        )
-        checked = self._decode_and_check(raw, stage, correction=True)
-        if checked is None:
-            return None
-        candidate, findings = checked
-        if candidate is not None:
-            self._raw_responses[failed_stage] = raw
-            self._decoded_responses[failed_stage] = candidate
-        return candidate, findings, raw
-
-    def _correction_packet(
-        self,
-        *,
-        failed_stage: str,
-        failed_response: bytes,
-        findings: list[Finding],
-        view: InputView,
-        inventory: dict[str, Any],
-        runtime_contract: dict[str, Any],
-    ) -> PromptPacket | None:
-        """Render the correction prompt; record a preflight failure and return None."""
-
-        accepted_plan = self._decoded_responses["call1"] if failed_stage != "call1" else None
-        stage_context = (
-            build_plan_author_context(view, inventory, runtime_contract)
-            if accepted_plan is None
-            else build_artifact_author_context(view, accepted_plan, inventory, runtime_contract)
-        )
-        # The plan correction reads the turn count, delivery and record field from this block;
-        # the artifact correction shows it to the model, as the first Call 2 request does.
-        original_context = {
-            **stage_context,
-            **multi_turn_payload(view, runtime_contract, accepted_plan),
-        }
-        correction_payload = build_correction_context(
-            failed_stage=failed_stage,
-            original_context=original_context,
-            current_output=failed_response,
-            findings=findings,
-        )
-        packet = _render_correction_packet(
-            correction_payload,
-            correction_repair_inputs(view, inventory, runtime_contract),
-        )
-        try:
-            _enforce_prompt_size(
-                packet,
-                MAX_RENDERED_PROMPT_BYTES,
-                allowed_urls=prompt_data_urls(
-                    view,
-                    failed_response,
-                    self._decoded_responses.get("call1"),
-                    findings,
-                ),
-            )
-        except PromptPreflightError as exc:
-            finding = replace(
-                _prompt_preflight_finding(exc, "correction"),
-                stage=FINDING_STAGE_KEYS.get(failed_stage),
-            )
-            self._findings.append(finding)
-            self._record_run_finding(finding)
-            return None
-        return packet
-
-    def _record_correction_response(
-        self,
-        response: Any,
-        *,
-        failed_stage: str,
-        failed_response: bytes,
-        allowance_kind: str,
-    ) -> bytes:
-        """Record what the correction replaces and which allowance it spent; return its bytes."""
-
-        raw = _response_parts(response)[0]
-        self._raw_responses["correction"] = raw
-        self._journal.append(CorrectionRecorded(failed_stage, allowance_kind, failed_response))
-        self._journal.flush()
-        return raw
 
     def run(
         self,
@@ -1010,436 +593,3 @@ class AuthoringOrchestrator:
             return Corrected(candidate, tuple(pending), raw)
         assert isinstance(action, Review)
         return self._review_event(action, stage)
-
-    def _correction_round(
-        self,
-        stage: _Stage,
-        pending: Sequence[Finding],
-        raw: bytes,
-        *,
-        review_driven: bool,
-        view: InputView,
-        inventory: dict[str, Any],
-        runtime_contract: dict[str, Any],
-    ) -> tuple[dict[str, Any] | None, list[Finding], bytes] | _StageStop:
-        """Spend one stage allowance on a correction of the pending findings.
-
-        The returned candidate is None while findings remain.
-        """
-
-        pending = pending or [stage.missing]
-        blocked = stage.may_block and _is_blocked_plan(self._decoded_responses.get(stage.author))
-        allowances = self._review_revision_allowances if review_driven else self._allowances
-        decision = correction_gate(
-            stage.key,
-            pending,
-            plan_blocked=blocked,
-            review_driven=review_driven,
-            remaining=allowances[stage.key],
-        )
-        if isinstance(decision, StopCorrection):
-            if decision.blocked:
-                _persist_blocked_plan(self.package_dir, self._decoded_responses[stage.author])
-            return decision.stop
-        allowances[stage.key] = decision.remaining
-        self._record_allowances()
-        corrected = self._correction(
-            stage,
-            failed_response=raw,
-            findings=list(decision.findings),
-            view=view,
-            inventory=inventory,
-            runtime_contract=runtime_contract,
-            allowance_kind=decision.allowance_kind,
-        )
-        if corrected is None:
-            return failed_correction_stop(self._findings, pending)
-        return corrected
-
-    def _review_event(self, action: Review, stage: _Stage) -> StageEvent:
-        """Dispatch the review packet ``action`` names and report its closed outcome.
-
-        A blocked plan ends the stage here, before any review packet exists, and
-        a stage with no review packet accepts its checked candidate unchanged.
-        """
-
-        if stage.may_block and _is_blocked_plan(action.candidate):
-            _persist_blocked_plan(self.package_dir, action.candidate)
-            return ReviewStopped(_StageStop("blocked"))
-        if stage.review_packet is None:
-            return ReviewSkipped(action.candidate)
-        try:
-            packet = stage.review_packet(action.candidate, action.prior_round, action.rejected)
-        except PromptPreflightError as exc:
-            return ReviewStopped(preflight_stop(exc, stage.review_stage))
-        outcome = self._semantic_review(
-            stage.key, packet, retries_dispatch=action.rejected_dispatch
-        )
-        return ReviewAnswered(
-            action.candidate, outcome, semantic_finding_objects(outcome, stage.key)
-        )
-
-    def _semantic_review(
-        self, review_key: str, packet: PromptPacket, *, retries_dispatch: int | None = None
-    ) -> _ReviewOutcome:
-        """Dispatch one semantic review and classify its closed outcome.
-
-        ``retries_dispatch`` names the dispatch whose rejected response this
-        review asks again after.  The retry spends the stage's review-retry
-        allowance only once the budget reserved it and its dispatch opened.
-        """
-
-        assert self._review_status is not None
-        started = time.monotonic()
-        try:
-            response = self._dispatch(packet)
-        except Exception as exc:
-            if retries_dispatch is not None and self._journal.open_dispatch() is not None:
-                self._record_review_retry(review_key, retries_dispatch)
-            finding = self._record_dispatch_failure(exc, packet, started)
-            status, self._review_status[review_key] = review_failure_statuses(finding.code)
-            return _ReviewOutcome(decision="", stop=_StageStop(status, (finding,)))
-        if retries_dispatch is not None:
-            self._record_review_retry(review_key, retries_dispatch)
-        raw, effective_controls = self._record_review_response(packet, response)
-        # A response the provider stopped at its token limit is incomplete even
-        # when its text happens to parse, so it is rejected like a malformed one.
-        problems = review_truncation_findings(_response_parts(response)[3], effective_controls)
-        try:
-            review = parse_review_response(raw)
-        except ReviewResponseError as exc:
-            problems.extend(exc.findings)
-        if problems:
-            return self._reject_review_response(
-                ReviewResponseError(problems), raw, packet, effective_controls, review_key
-            )
-        decision_after_scope_filter, in_scope_findings, out_of_scope_findings = (
-            _scope_review_response(review, stage=packet.stage)
-        )
-        review_record = {
-            "decision": review.decision,
-            "original_decision": review.decision,
-            "decision_after_scope_filter": decision_after_scope_filter,
-            "summary": review.summary,
-            "findings": [dict(item) for item in in_scope_findings],
-            "out_of_scope_findings": [dict(item) for item in out_of_scope_findings],
-            "question_ids": list(_review_question_ids(packet.stage)),
-        }
-        self._record_review_transformations(review, packet.stage)
-        self._journal.append(ReviewDecided(review_record))
-        self._set_review_evidence(
-            status={
-                "accept": "accepted",
-                "revise": "revise",
-                "blocked": "blocked",
-            }[decision_after_scope_filter],
-            effective_controls=effective_controls,
-            packet=packet,
-            review=review_record,
-        )
-        self._decoded_responses[packet.stage] = self._journal.reviews[review_key]
-        self._journal.flush()
-        return _ReviewOutcome(
-            decision=decision_after_scope_filter,
-            findings=in_scope_findings,
-            raw=raw,
-        )
-
-    def _record_unavailable_review_dispatch(self, exc: Exception, packet: PromptPacket) -> None:
-        """Annotate a dispatched review that raised with its error and controls."""
-
-        effective_controls = self._review_controls(self._journal.dispatch_controls())
-        self._journal.append(
-            DispatchErrored(_safe_error(exc)), ReviewControlsRecorded(effective_controls)
-        )
-        self._set_review_evidence(
-            status="unavailable",
-            effective_controls=effective_controls,
-            packet=packet,
-        )
-
-    def _record_review_response(
-        self, packet: PromptPacket, response: TransportResponse | str | bytes
-    ) -> tuple[bytes, dict[str, Any]]:
-        """Store a review response as pending evidence.
-
-        Return the raw bytes and the effective controls.
-        """
-
-        raw, _usage, controls, _response_capture = _response_parts(response)
-        self._raw_responses[packet.stage] = raw
-        effective_controls = self._review_controls(controls)
-        self._journal.append(ReviewControlsRecorded(effective_controls))
-        self._set_review_evidence(
-            status="pending",
-            effective_controls=effective_controls,
-            packet=packet,
-        )
-        self._journal.flush()
-        return raw, effective_controls
-
-    def _reject_review_response(
-        self,
-        exc: ReviewResponseError,
-        raw: bytes,
-        packet: PromptPacket,
-        effective_controls: dict[str, Any],
-        review_key: str,
-    ) -> _ReviewOutcome:
-        """Record a review response that failed its checks; ask again or stop.
-
-        The response's dispatch keeps its exact bytes, every check finding, and
-        the failure.  While the stage's review-retry allowance has room the
-        outcome carries the rejected response for the next request, and the
-        run records no ``review_unavailable`` finding, since the retry may
-        still decide the review; otherwise the stage stops as
-        ``review_unavailable``, and the dispatch's evidence attempt also
-        records that the allowance is exhausted.
-        """
-
-        assert self._review_retry_allowances is not None
-        decision = review_rejection(
-            review_key,
-            packet.stage,
-            exc,
-            exc.findings,
-            retries_left=self._review_retry_allowances[review_key],
-        )
-        finding = decision.finding
-        self._journal.append(LedgerFindingsRecorded("review_error", tuple(exc.findings)))
-        self._set_review_evidence(
-            status="unavailable",
-            effective_controls=effective_controls,
-            packet=packet,
-        )
-        attempt_findings = list(decision.attempt_findings)
-        self._record_failures(attempt_findings)
-        failure = {
-            "phase": "post_response",
-            "code": finding.code,
-            "detail": finding.detail,
-        }
-        self._journal.append(ReviewFailed(failure))
-        if decision.retry:
-            self._journal.flush()
-            return _ReviewOutcome(
-                decision="",
-                rejected=RejectedReviewResponse(raw, tuple(exc.findings)),
-                rejected_dispatch=self._journal.dispatches()[-1].dispatch_index,
-            )
-        self._journal.append(RunFindingRecorded(finding))
-        self._journal.flush()
-        self._findings.append(finding)
-        self._review_status[review_key] = "unavailable"
-        stop = _StageStop("review_unavailable", (finding, attempt_findings[-1]))
-        return _ReviewOutcome(decision="", stop=stop)
-
-    def _record_review_retry(self, stage: str, rejected_dispatch: int) -> None:
-        """Mark the open dispatch as a review retry and spend one from the stage's allowance.
-
-        ``_reject_review_response`` only asks again while the allowance has room.
-        """
-
-        assert self._review_retry_allowances is not None
-        assert self._review_retry_allowances[stage] > 0
-        self._review_retry_allowances[stage] -= 1
-        self._journal.append(ReviewRetryRecorded(rejected_dispatch))
-        self._record_allowances()
-
-    def _record_allowances(self) -> None:
-        self._journal.append(
-            AllowancesRecorded(
-                dict(self._allowances) if self._allowances is not None else None,
-                (
-                    dict(self._review_revision_allowances)
-                    if self._review_revision_allowances is not None
-                    else None
-                ),
-                (
-                    dict(self._review_retry_allowances)
-                    if self._review_retry_allowances is not None
-                    else None
-                ),
-            )
-        )
-
-    def _effective_policy_record(self) -> dict[str, Any]:
-        """Return the effective stage policy and reviewer controls record."""
-
-        return dict(self._policy_record)
-
-    def _review_controls(self, controls: Any) -> dict[str, Any]:
-        """Return redacted effective reviewer controls for durable evidence."""
-
-        return review_controls(self._base_review_controls, controls)
-
-    def _set_review_evidence(
-        self,
-        *,
-        status: str,
-        effective_controls: dict[str, Any],
-        packet: PromptPacket,
-        review: dict[str, Any] | None = None,
-    ) -> None:
-        """Record the durable review evidence of the open review dispatch."""
-
-        input_digest, candidate_digest = _review_packet_digests(packet)
-        response = self._journal.latest_response()
-        self._journal.append(
-            ReviewEvidenceRecorded(
-                review_stage="plan" if packet.stage == "plan_review" else "artifact",
-                status=status,
-                effective_controls=effective_controls,
-                prompt_version=packet.version,
-                prompt_sha256=packet.sha256,
-                input_sha256=input_digest,
-                candidate_sha256=candidate_digest,
-                contract_sha256=_review_contract_digest(packet),
-                configuration_sha256=_review_configuration_digest(
-                    effective_controls,
-                    self._effective_policy_record(),
-                ),
-                raw_response_key=response.raw_response_key if response else None,
-                raw=response.raw if response else None,
-                review=review,
-            )
-        )
-
-    def _result(
-        self,
-        status: str,
-        plan: dict[str, Any] | None,
-        findings: Sequence[Finding],
-        *,
-        artifact: dict[str, Any] | None = None,
-        package: Any = None,
-        package_path: Path | None = None,
-    ) -> AuthoringResult:
-        """Close the run with ``status`` and return its result."""
-
-        assert self._review_status is not None
-        assert self._allowances is not None
-        assert self._review_revision_allowances is not None
-        assert self._review_retry_allowances is not None
-        self._journal.append(ReviewStatusRecorded(dict(self._review_status)))
-        self._record_allowances()
-        status = result_status(status, findings)
-        failure_evidence_path = self._finish(status, list(findings))
-        return AuthoringResult(
-            status=status,
-            task_id=self.task_id,
-            plan=plan,
-            artifact=artifact,
-            package=package,
-            package_path=package_path,
-            findings=list(findings),
-            ledger=list(self._journal.ledger),
-            transformations=list(self._transformations),
-            raw_responses=dict(self._raw_responses),
-            failure_evidence_path=None if status == "accepted" else failure_evidence_path,
-            review_status=dict(self._review_status),
-            allowances=dict(self._allowances),
-            review_revision_allowances=dict(self._review_revision_allowances),
-            review_retry_allowances=dict(self._review_retry_allowances),
-            budget=self.budget.snapshot(self.task_id),
-        )
-
-    def _latest_attempt_findings(self, fallback: list[Finding]) -> list[Finding]:
-        """Return only the findings from the response that just terminated."""
-
-        return self._journal.latest_attempt_findings() or list(fallback)
-
-    def _record_candidate_digest(self, candidate: dict[str, Any]) -> None:
-        """Pin the normalized candidate bytes to the current dispatch event."""
-
-        self._journal.append(
-            CandidateDigested(_sha256(_canonical_json(candidate).encode("utf-8")))
-        )
-
-    def _record_transformation(self, transformation: Any) -> None:
-        self._transformations.append(transformation)
-        self._journal.append(TransformationRecorded(transformation, tuple(self._transformations)))
-
-    def _record_review_transformations(self, review: ReviewResponse, stage: str) -> None:
-        """Record the fence removal and any defaulted ``findings`` of one parsed review.
-
-        The fence name takes the attempt's single ``transformation`` slot; the
-        defaulted field is a detailed record, so it goes to the attempt's
-        ``transformations`` list beside the other deterministic rewrites.
-        """
-
-        if review.transformation:
-            self._record_transformation(review.transformation)
-        if review.findings_omitted:
-            self._record_validation_transformations(
-                [
-                    {
-                        "transformation": REVIEW_FINDINGS_OMITTED,
-                        "stage": stage,
-                        "field": "findings",
-                        "default": [],
-                    }
-                ]
-            )
-
-    def _record_validation_transformations(self, changes: list[Any]) -> None:
-        """Record the deterministic rewrites of the current attempt's response."""
-
-        if not changes:
-            return
-        self._transformations.extend(changes)
-        self._journal.append(ValidationTransformed(tuple(changes), tuple(self._transformations)))
-        self._journal.flush()
-
-    def _record_unavailable_response(
-        self,
-        *,
-        reason: str,
-        detail: str,
-        finding: Finding,
-        elapsed_ms: float | None = None,
-    ) -> None:
-        self._journal.append(ResponseUnavailable(reason, _safe_error(detail), elapsed_ms))
-        self._record_failures([finding])
-
-    def _record_run_finding(self, finding: Finding) -> None:
-        """Record a finding of a request that opened no dispatch."""
-
-        self._journal.append(RunFindingRecorded(finding))
-        self._journal.flush()
-
-    def _record_failures(self, findings: Sequence[Finding]) -> None:
-        self._journal.append(AttemptFailed(tuple(findings)))
-        self._journal.flush()
-
-    @staticmethod
-    def _checks_skipped(checks: list[str]) -> ChecksSkipped:
-        """Return the event for downstream checks skipped after response framing failed."""
-
-        return ChecksSkipped(tuple(dict.fromkeys(checks)))
-
-    def _finish(self, status: str, findings: list[Finding]) -> Path | None:
-        """Close the journal with the terminal status; return the sidecar path if written."""
-
-        attempts = len(self._journal.dispatches())
-        if not attempts and not findings:
-            return None
-        closing = terminal_findings(status, findings, self._journal.latest_attempt_findings())
-        self._journal.append(
-            Finished(
-                status,
-                tuple(closing),
-                terminal_marker(status, closing, attempts, self._terminal_stage(closing)),
-            )
-        )
-        return self._journal.flush()
-
-    def _terminal_stage(self, findings: list[Finding]) -> str | None:
-        """Return the logical stage that produced the terminal outcome."""
-
-        dispatches = self._journal.dispatches()
-        return terminal_stage(
-            findings,
-            dispatches[-1].packet.stage if dispatches else None,
-            self._journal.latest_failed_stage() if dispatches else None,
-        )
