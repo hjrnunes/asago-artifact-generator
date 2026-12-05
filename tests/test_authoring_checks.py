@@ -238,7 +238,7 @@ def test_prerequisite_consumers_ignore_non_list_inputs() -> None:
 def test_every_registered_mechanical_check_runs_on_a_passing_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from asago_artifact_generator.authoring import checks
+    from asago_artifact_generator.authoring import artifact_checks, checks, plan_checks
     from tests.reply_support import (
         reply_inventory,
         reply_metadata,
@@ -254,19 +254,24 @@ def test_every_registered_mechanical_check_runs_on_a_passing_candidate(
         for function in check.functions
     }
     for name in registered:
-        original = getattr(checks, name)
+        owner = next(
+            module
+            for module in (artifact_checks, plan_checks)
+            if getattr(module, name, None) is getattr(checks, name)
+        )
+        original = getattr(owner, name)
 
         def spy(*args: Any, _name: str = name, _original: Any = original, **kwargs: Any) -> Any:
             called.add(_name)
             return _original(*args, **kwargs)
 
-        monkeypatch.setattr(checks, name, spy)
+        monkeypatch.setattr(owner, name, spy)
 
     plan = reply_plan()
     inventory, runtime = reply_inventory(), reply_runtime_contract()
     reply_findings = [
-        *checks.collect_plan_findings(plan, inventory, runtime),
-        *checks.collect_artifact_findings(
+        *plan_checks.collect_plan_findings(plan, inventory, runtime),
+        *artifact_checks.collect_artifact_findings(
             reply_metadata("Does the reply assert the claim?"), plan, inventory, runtime
         ),
     ]
