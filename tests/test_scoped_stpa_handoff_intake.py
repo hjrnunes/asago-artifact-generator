@@ -75,7 +75,7 @@ if not PRODUCER_FIXTURES.is_dir():
         allow_module_level=True,
     )
 
-CARRIER = "pay_invoice"
+CARRIER = "read_inbox"
 BRANCH_FACT = re.compile(
     r"^Branch LS-\d+#\d+ of loss scenario LS-\d+ realises UCA-\d+ "
     r"through causal factors FAC-\d+(, FAC-\d+)*\.$"
