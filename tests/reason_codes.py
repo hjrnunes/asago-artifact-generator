@@ -1,7 +1,7 @@
 """Collect every terminal reason the authoring code can emit, by reading its source.
 
 A terminal reason is the code of the last terminal finding or, without one, the
-run status (``AuthoringOrchestrator._finish``). This module walks the package's
+run status (``run_record.finish``). This module walks the package's
 syntax trees and resolves the code argument of every ``Finding(...)`` and the
 status argument of every stage stop and result to string literals. A site it
 cannot resolve is returned as unresolved, so a new code path fails the

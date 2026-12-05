@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from asago_artifact_generator.authoring.core import Finding, PromptPacket
+from asago_artifact_generator.authoring.dispatch import dispatch_opened
 from asago_artifact_generator.authoring.journal import (
     AttemptFailed,
     CorrectionRecorded,
@@ -13,6 +14,12 @@ from asago_artifact_generator.authoring.journal import (
 )
 from asago_artifact_generator.authoring.orchestrator import AuthoringOrchestrator
 from asago_artifact_generator.authoring.policy import AuthoringPolicy
+from asago_artifact_generator.authoring.run_record import (
+    finish,
+    journal_terminal_stage,
+    latest_attempt_findings,
+    set_review_evidence,
+)
 from asago_artifact_generator.authoring.transitions import (
     failed_correction_stop,
     staged,
@@ -109,25 +116,25 @@ def _open(
     """Journal one dispatch of ``stage``; a correction also names the stage it replaces."""
 
     packet = PromptPacket(stage=stage, version="v", system="s", user="u", payload={})
-    orchestrator._journal.append(orchestrator._dispatch_opened(packet, 1, "author"))
+    orchestrator.state.journal.append(dispatch_opened(orchestrator.state, packet, 1, "author"))
     if failed_stage is not None:
-        orchestrator._journal.append(CorrectionRecorded(failed_stage, "correction", b"x"))
+        orchestrator.state.journal.append(CorrectionRecorded(failed_stage, "correction", b"x"))
 
 
 def test_latest_attempt_findings_read_the_latest_dispatch_only(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path)
     fallback = [Finding("fallback", "kept", "")]
-    assert orchestrator._latest_attempt_findings(fallback) == fallback
+    assert latest_attempt_findings(orchestrator.state, fallback) == fallback
 
     _open(orchestrator, "call1")
-    orchestrator._journal.append(AttemptFailed((Finding("stale", "d", "call1"),)))
+    orchestrator.state.journal.append(AttemptFailed((Finding("stale", "d", "call1"),)))
     _open(orchestrator, "call2")
-    assert orchestrator._latest_attempt_findings(fallback) == fallback
+    assert latest_attempt_findings(orchestrator.state, fallback) == fallback
 
     latest = (Finding("full", "d", "call2", {"k": 1}, stage="artifact"), Finding("second", "d"))
-    orchestrator._journal.append(AttemptFailed(latest[:1]), AttemptFailed(latest[1:]))
+    orchestrator.state.journal.append(AttemptFailed(latest[:1]), AttemptFailed(latest[1:]))
 
-    findings = orchestrator._latest_attempt_findings(fallback)
+    findings = latest_attempt_findings(orchestrator.state, fallback)
 
     assert [(f.code, f.path, f.details, f.stage) for f in findings] == [
         ("full", "call2", {"k": 1}, "artifact"),
@@ -166,7 +173,7 @@ def test_terminal_stage_uses_finding_stages_then_the_last_attempt(
 
     findings = [staged(Finding("code", "detail", path)) for path in finding_paths]
 
-    assert orchestrator._terminal_stage(findings) == expected
+    assert journal_terminal_stage(orchestrator.state, findings) == expected
 
 
 def test_terminal_stage_reads_the_stage_not_the_path(tmp_path: Path) -> None:
@@ -176,8 +183,8 @@ def test_terminal_stage_reads_the_stage_not_the_path(tmp_path: Path) -> None:
     checked = Finding("unknown_reference", "d", "selected_evidence[0].ref", stage="artifact")
     unstaged = Finding("code", "d", "call2")
 
-    assert orchestrator._terminal_stage([checked]) == "artifact"
-    assert orchestrator._terminal_stage([unstaged]) == "plan"
+    assert journal_terminal_stage(orchestrator.state, [checked]) == "artifact"
+    assert journal_terminal_stage(orchestrator.state, [unstaged]) == "plan"
 
 
 def test_staged_marks_only_stage_key_paths() -> None:
@@ -190,29 +197,29 @@ def test_staged_marks_only_stage_key_paths() -> None:
 def test_finish_without_attempts_or_findings_writes_nothing(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path)
 
-    assert orchestrator._finish("failed", []) is None
-    assert orchestrator._journal.evidence["status"] == "in_progress"
+    assert finish(orchestrator.state, "failed", []) is None
+    assert orchestrator.state.journal.evidence["status"] == "in_progress"
 
 
 def test_finish_stamps_records_with_the_terminal_status(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path)
     _open(orchestrator, "call1")
-    orchestrator._journal.append(AttemptFailed((Finding("late", "d", "call1"),)))
+    orchestrator.state.journal.append(AttemptFailed((Finding("late", "d", "call1"),)))
 
-    path = orchestrator._finish("failed", [Finding("early", "d", "call2")])
+    path = finish(orchestrator.state, "failed", [Finding("early", "d", "call2")])
 
-    evidence = orchestrator._journal.evidence
+    evidence = orchestrator.state.journal.evidence
     assert path is not None and path.exists()
     assert evidence["terminal"] == {"stage": "plan", "attempt_index": 0, "reason": "late"}
-    for record in (evidence["attempts"][0], orchestrator._journal.ledger[0]):
+    for record in (evidence["attempts"][0], orchestrator.state.journal.ledger[0]):
         assert (record["terminal_status"], record["stage_status"]) == ("failed", "failed")
 
     accepted = _orchestrator(tmp_path / "other")
     _open(accepted, "call2")
-    accepted._journal.append(AttemptFailed((Finding("stale", "d", "call1"),)))
-    accepted._finish("accepted", [])
-    assert accepted._journal.evidence["findings"] == []
-    assert accepted._journal.evidence["terminal"] == {
+    accepted.state.journal.append(AttemptFailed((Finding("stale", "d", "call1"),)))
+    finish(accepted.state, "accepted", [])
+    assert accepted.state.journal.evidence["findings"] == []
+    assert accepted.state.journal.evidence["terminal"] == {
         "stage": "artifact",
         "attempt_index": 0,
         "reason": "accepted",
@@ -225,13 +232,15 @@ def test_set_review_evidence_waits_for_an_open_review_dispatch(
 ) -> None:
     orchestrator = _orchestrator(tmp_path)
     for stage in opened:
-        orchestrator._journal.append(DispatchRequested(stage))
+        orchestrator.state.journal.append(DispatchRequested(stage))
         if stage != "plan_review":
             _open(orchestrator, stage)
     packet = PromptPacket(stage="plan_review", version="v", system="s", user="u", payload={})
-    events = list(orchestrator._journal.events)
+    events = list(orchestrator.state.journal.events)
 
-    orchestrator._set_review_evidence(status="accepted", effective_controls={}, packet=packet)
+    set_review_evidence(
+        orchestrator.state, status="accepted", effective_controls={}, packet=packet
+    )
 
-    assert orchestrator._journal.events == events
-    assert all("review" not in record for record in orchestrator._journal.ledger)
+    assert orchestrator.state.journal.events == events
+    assert all("review" not in record for record in orchestrator.state.journal.ledger)

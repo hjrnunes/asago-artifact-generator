@@ -130,7 +130,10 @@ the group the module skips and names what it needs.
 
 - `README.md` and CLI help: authoring usage, profiles, policy, and package format.
 - `src/asago_artifact_generator/authoring/`: `orchestrator.py` runs the
-  stages; `prompt_context.py`, `prompt_packets.py`, `review.py`, and
+  stages over one `RunState` (`run_state.py`) that the stage modules
+  (`dispatch.py`, `response_stage.py`, `correction_stage.py`, `review_stage.py`,
+  `run_record.py`) take as an explicit argument, and `transitions.py` holds the pure
+  decisions; `prompt_context.py`, `prompt_packets.py`, `review.py`, and
   `correction.py` build prompts; `contracts.py` and `checks.py` hold response
   contracts and structural checks; `transport.py` is the provider client.
 - `src/asago_artifact_generator/binding_rules.py` and `bindings.py`: the binding and slot
