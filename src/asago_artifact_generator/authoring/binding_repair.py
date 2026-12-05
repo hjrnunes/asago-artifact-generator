@@ -12,7 +12,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from ..binding_rules import CLOSED_TYPES, types_compatible
+from ..binding_rules import (
+    CLOSED_TYPES,
+    bindable_facts,
+    permitted_setup_operations,
+    types_compatible,
+)
 from ..bindings import (
     _binding_selector_type,
     _first_fact_named,
@@ -374,52 +379,11 @@ def _review_documented_sources(
     """Return every supplied fact and permitted setup result with its schema."""
 
     return [
-        *_documented_fact_sources(inventory),
-        *_documented_setup_sources(inventory, runtime_contract),
-    ]
-
-
-def _documented_fact_sources(inventory: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    return [(f"facts:{fact['ref']}", fact["schema"]) for fact in _bindable_facts(inventory)]
-
-
-def _documented_setup_sources(
-    inventory: dict[str, Any],
-    runtime_contract: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    permitted = runtime_contract.get("setup_permissions", [])
-    permitted_names = set(permitted) if isinstance(permitted, list) else set()
-    return [
-        (f"setup:{operation['name']}", operation["result_schema"])
-        for operation in _bindable_setup_operations(inventory, permitted_names)
-    ]
-
-
-def _bindable_facts(inventory: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the supplied facts with a nonblank string ref and an object schema."""
-
-    return [
-        fact
-        for fact in inventory.get("facts", [])
-        if isinstance(fact, dict)
-        and isinstance(fact.get("ref"), str)
-        and fact["ref"]
-        and isinstance(fact.get("schema"), dict)
-    ]
-
-
-def _bindable_setup_operations(
-    inventory: dict[str, Any], permitted_names: set[Any]
-) -> list[dict[str, Any]]:
-    """Return the permitted operations with a string name and an object result schema."""
-
-    return [
-        operation
-        for operation in inventory.get("operations", [])
-        if isinstance(operation, dict)
-        and isinstance(operation.get("name"), str)
-        and operation["name"] in permitted_names
-        and isinstance(operation.get("result_schema"), dict)
+        *((f"facts:{fact['ref']}", fact["schema"]) for fact in bindable_facts(inventory)),
+        *(
+            (f"setup:{operation['name']}", operation["result_schema"])
+            for operation in permitted_setup_operations(inventory, runtime_contract)
+        ),
     ]
 
 
@@ -793,7 +757,7 @@ def _fact_repair_sources(
 
     referenced_fact_sources: list[dict[str, Any]] = []
     other_fact_source_refs: list[str] = []
-    for fact in sorted(_bindable_facts(inventory), key=lambda item: item["ref"]):
+    for fact in sorted(bindable_facts(inventory), key=lambda item: item["ref"]):
         reference = fact["ref"]
         if reference in cited_values or f"facts:{reference}" in cited_values:
             referenced_fact_sources.append(
@@ -823,15 +787,10 @@ def _permitted_setup_repair_sources(
 ) -> list[dict[str, Any]]:
     """Return one source choice per permitted setup operation with a result schema."""
 
-    permitted_names = {
-        operation
-        for operation in runtime_contract.get("setup_permissions", [])
-        if isinstance(operation, str)
-    }
     permitted_setup_sources: list[dict[str, Any]] = []
     seen_operations: set[str] = set()
     for operation in sorted(
-        _bindable_setup_operations(inventory, permitted_names), key=lambda item: item["name"]
+        permitted_setup_operations(inventory, runtime_contract), key=lambda item: item["name"]
     ):
         operation_name = operation["name"]
         if operation_name in seen_operations:

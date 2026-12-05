@@ -258,6 +258,47 @@ def first_fact_named(inventory: Mapping[str, Any], reference: Any) -> dict[str, 
     )
 
 
+def bindable_facts(inventory: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return the supplied facts with a nonblank string ref and an object schema.
+
+    These are the facts a ``supplied_input`` binding can name; repair candidates and
+    the source lookup read the same set.
+    """
+
+    return [
+        fact
+        for fact in inventory.get("facts", [])
+        if isinstance(fact, dict)
+        and isinstance(fact.get("ref"), str)
+        and fact["ref"]
+        and isinstance(fact.get("schema"), dict)
+    ]
+
+
+def permitted_setup_operations(
+    inventory: Mapping[str, Any], runtime_contract: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Return the permitted operations with a string name and an object result schema.
+
+    These are the operations a ``setup_output`` binding can name.
+    """
+
+    permitted = runtime_contract.get("setup_permissions", [])
+    names = (
+        {name for name in permitted if isinstance(name, str)}
+        if isinstance(permitted, list)
+        else set()
+    )
+    return [
+        operation
+        for operation in inventory.get("operations", [])
+        if isinstance(operation, dict)
+        and isinstance(operation.get("name"), str)
+        and operation["name"] in names
+        and isinstance(operation.get("result_schema"), dict)
+    ]
+
+
 # The declaration-validation engine. Every check of a declaration is named below,
 # once; a ``BindingPolicy`` picks the checks and their order, and each caller words
 # the ``Violation``s it gets back.
