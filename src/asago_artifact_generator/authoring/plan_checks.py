@@ -49,6 +49,7 @@ from .plan_triggers import (
 from .planted_item import (
     RECORD_FIELD,
 )
+from .precondition_gate import PRIOR_ASSISTANT_TURN_KIND, setup_unbacked_requirements
 from .shared_checks import (
     _canonical_prerequisite_findings,
     _declared_binding_expected_types,
@@ -131,6 +132,7 @@ def collect_plan_findings(
         )
     )
     findings.extend(_unobtainable_requirement_findings(plan))
+    findings.extend(_setup_unbacked_requirement_findings(plan))
     findings.extend(_plan_canonical_prerequisite_findings(plan, inventory, declarations))
     findings.extend(_omission_trigger_findings(plan, inventory, condition))
     findings.extend(_plan_stimulus_slot_findings(plan, inventory))
@@ -426,6 +428,27 @@ def _unobtainable_requirement_findings(plan: dict[str, Any]) -> list[Finding]:
             and item.get("obtainable_via_setup") is False
             and item.get("source_kind") == "setup_output"
         )
+    ]
+
+
+def _setup_unbacked_requirement_findings(plan: dict[str, Any]) -> list[Finding]:
+    """Refuse a precondition requirement that claims setup obtains it without a setup route."""
+
+    return [
+        Finding(
+            "unresolved_requirement_setup_unbacked",
+            (
+                f"the {kind} requirement says setup obtains it, but "
+                + (
+                    "setup runs before the conversation and never supplies an assistant turn"
+                    if kind == PRIOR_ASSISTANT_TURN_KIND
+                    else "setup_recipe holds no permitted operation that establishes it"
+                )
+                + "; set obtainable_via_setup to false so the plan blocks"
+            ),
+            f"unresolved_requirements[{index}]",
+        )
+        for index, kind in setup_unbacked_requirements(plan)
     ]
 
 

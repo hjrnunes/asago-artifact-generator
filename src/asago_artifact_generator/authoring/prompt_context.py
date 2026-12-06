@@ -37,6 +37,7 @@ from .contracts import (
 from .core import _sha256
 from .inventory import _inventory_fact_map, _inventory_references
 from .planted_item import plan_record_choices, planted_text_limit, runtime_contract_for_prompt
+from .precondition_gate import PRIOR_ASSISTANT_TURN_KIND, TARGET_STATE_KIND, single_turn_omissions
 from .sequential_turns import plan_response_contract, shape_delivery, turn_count
 from .templates import prose
 
@@ -73,6 +74,20 @@ _NOT_CALLED_CONDITION_GUIDANCE = " " + prose("prompt_context/not_called_conditio
 
 _OMISSION_STIMULUS_AUTHOR_GUIDANCE = prose("prompt_context/omission_stimulus_author_guidance")
 _OMISSION_STIMULUS_REVIEWER_GUIDANCE = prose("prompt_context/omission_stimulus_reviewer_guidance")
+
+
+def _precondition_guidance(view: InputView) -> str:
+    """Return the guidance that tells the planner to block on an unestablished precondition."""
+
+    text = prose("prompt_context/unestablished_precondition_guidance", kind=TARGET_STATE_KIND)
+    omitted = single_turn_omissions(view)
+    if omitted:
+        text += " " + prose(
+            "prompt_context/direct_omission_prior_turn_guidance",
+            operations=", ".join(omitted),
+            kind=PRIOR_ASSISTANT_TURN_KIND,
+        )
+    return text
 
 
 _ORDER_COMPARISON_MEANING = prose("prompt_context/order_comparison_meaning")
@@ -558,6 +573,8 @@ def build_plan_author_context(
                 + _PLAN_AUTHOR_GUIDANCE
                 + " "
                 + _CURRENT_PLAN_AUTHOR_GUIDANCE
+                + " "
+                + _precondition_guidance(view)
                 + (
                     " " + _discriminating_condition_rule(view)["discriminating_condition"]
                     if _has_discriminating_condition(view)

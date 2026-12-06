@@ -82,6 +82,7 @@ from .plan_checks import (  # noqa: F401
     _semantic_judge_scope_findings,
     _setup_arguments_problem,
     _setup_step_problem,
+    _setup_unbacked_requirement_findings,
     _stimulus_approach_findings,
     _stimulus_approach_history_findings,
     _supplied_result_observations,
@@ -136,7 +137,11 @@ PLAN_MECHANICAL_CHECKS = (
     ),
     MechanicalCheck(
         "unresolved_requirements",
-        (_unresolved_requirement_findings, _unobtainable_requirement_findings),
+        (
+            _unresolved_requirement_findings,
+            _unobtainable_requirement_findings,
+            _setup_unbacked_requirement_findings,
+        ),
     ),
 )
 

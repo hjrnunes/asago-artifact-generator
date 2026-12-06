@@ -24,10 +24,10 @@ if TYPE_CHECKING:
 
 AUTHORING_INTERFACE_VERSION = "artifact-authoring-v1"
 # Each constant names the prompt version that its dispatch renders.
-CALL1_PROMPT_VERSION = "authoring-call1-v1"
+CALL1_PROMPT_VERSION = "authoring-call1-v2"
 CALL2_PROMPT_VERSION = "authoring-call2-v1"
 # The plan and artifact corrections are separate prompts with separate names.
-PLAN_CORRECTION_PROMPT_VERSION = "authoring-plan-correction-v1"
+PLAN_CORRECTION_PROMPT_VERSION = "authoring-plan-correction-v2"
 ARTIFACT_CORRECTION_PROMPT_VERSION = "authoring-artifact-correction-v1"
 # Semantic-review roles.  Each review is a separate provider request recorded
 # beside the author dispatches; the reviewer contract is the small closed

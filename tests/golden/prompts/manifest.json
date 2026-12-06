@@ -1,8 +1,8 @@
 {
   "artifact_correction": "authoring-artifact-correction-v1",
   "artifact_review": "authoring-artifact-review-v1",
-  "call1": "authoring-call1-v1",
+  "call1": "authoring-call1-v2",
   "call2": "authoring-call2-v1",
-  "plan_correction": "authoring-plan-correction-v1",
+  "plan_correction": "authoring-plan-correction-v2",
   "plan_review": "authoring-plan-review-v1"
 }
