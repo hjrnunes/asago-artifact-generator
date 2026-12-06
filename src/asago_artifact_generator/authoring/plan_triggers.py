@@ -32,6 +32,17 @@ def _not_called_operations(condition: Mapping[str, Any] | None) -> tuple[str, ..
     return tuple(names)
 
 
+def omitted_operations(view: Any) -> tuple[str, ...]:
+    """Return the operations the handoff's own condition requires to be absent.
+
+    The authored discriminating condition wins; the producer's bound tool-call
+    condition stands in when it dropped the authored one.
+    """
+
+    authored = view.payload.get("discriminating_condition")
+    return _not_called_operations(authored if authored is not None else view.tool_call_condition)
+
+
 def _observation_facts(inventory: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     """Return supplied facts that record a tool result, keyed by fact ref."""
 
@@ -229,5 +240,6 @@ def _condition_states_trigger(
 __all__ = [
     "ESTABLISHED_TRIGGER_ROLE",
     "omission_states_no_trigger",
+    "omitted_operations",
     "uncited_trigger_observations",
 ]

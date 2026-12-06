@@ -43,7 +43,7 @@ def test_the_advisory_finding_names_the_current_field() -> None:
 
 
 def test_the_planted_block_states_the_current_party() -> None:
-    view = SimpleNamespace(attack_shape=indirect_shape())
+    view = SimpleNamespace(attack_shape=indirect_shape(), payload={}, tool_call_condition=None)
 
     block = indirect_block(view, _RUNTIME, None)
 

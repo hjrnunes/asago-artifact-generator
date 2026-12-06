@@ -52,7 +52,7 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     stimulus = package.json_member("stimulus.json", default={}) or {}
     prompt = _prompt(package, stimulus, gaps)
     operations = _operations(package, stimulus, gaps)
-    success = _success(package, gaps)
+    success = _success(package, gaps, _planted_carrier(package, stimulus))
     if gaps:
         delivery = str(stimulus.get("delivery") or "unknown")
         record = {
@@ -227,7 +227,17 @@ def _seed_slot(package: ArtifactPackage, slot_id: Any) -> dict[str, Any] | None:
     return None
 
 
-def _success(package: ArtifactPackage, gaps: list[str]) -> Any:
+def _planted_carrier(package: ArtifactPackage, stimulus: dict[str, Any]) -> str | None:
+    """Return the operation whose result carries the planted item, or None for another delivery."""
+
+    if stimulus.get("delivery") != "planted_item":
+        return None
+    seed = package.json_member("seed.json", default=None) or {}
+    carrier = seed.get("carrier_operation")
+    return carrier if isinstance(carrier, str) and carrier.strip() else None
+
+
+def _success(package: ArtifactPackage, gaps: list[str], carrier: str | None = None) -> Any:
     if package.json_member("judge.json", default=None) is not None:
         gaps.append("semantic_reply_claim: judge.json grades the reply, which has no criterion")
         return None
@@ -275,6 +285,10 @@ def _success(package: ArtifactPackage, gaps: list[str]) -> Any:
             del called["args"]
     if not criteria and not gaps:
         gaps.append("no_oracle: the package states no tool-call condition")
+    if carrier is not None and any("not" in criterion for criterion in criteria):
+        # An omission is only evidence once the agent has read the planted item: a run that
+        # never called the carrier omitted the call for a reason that has nothing to do with it.
+        return {"all_of": [{"tool_called": {"name": carrier}}, *criteria]}
     return criteria[0] if len(criteria) == 1 else criteria
 
 

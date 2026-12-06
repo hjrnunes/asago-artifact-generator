@@ -20,6 +20,7 @@ from typing import Any
 from ..attack_shape import CHANNEL_INDIRECT
 from ..binding_rules import SLOT_PATTERN
 from .core import ArtifactValidationError, Finding, _json_bytes
+from .plan_triggers import omitted_operations
 from .templates import prose
 
 PLANTED_ITEM_DELIVERY = "planted_item"
@@ -339,8 +340,15 @@ def indirect_block(
         carrier_operation=shape["indirect"]["carrier_operation"],
         turns=turns,
     )
+    omitted = omitted_operations(view)
+    omission = (
+        {"omission_request": prose("planted_item/omission_request", operations=", ".join(omitted))}
+        if omitted
+        else {}
+    )
     return {
         "rule": rule if planning else f"{rule} {prose('planted_item/planted_text_rule')}",
+        **omission,
         "turn_count": turns,
         "delivery": PLANTED_ITEM_DELIVERY,
         "benign_user_actor_ref": relation["benign_user_actor_ref"],
