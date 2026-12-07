@@ -415,26 +415,23 @@ Provider capture keeps final-answer state, reasoning state and content, and
 finish reason separate. Absent, null, empty, text, and non-text final content
 remain distinct, and reasoning is never parsed as the final answer.
 
-The producer owns scenario meaning. From the producer repository root, run the
-normal producer command and then hand the resulting scenario handoff
-(`scenario-handoff-v1`) to
-`generate`:
+The producer owns scenario meaning. From the producer repository root, generate
+`scenario-handoff-v1` handoffs from an `asago-stpa` analysis and hand each
+executable handoff to `generate`:
 
 ```bash
 cd <producer-repo-root>
 uv sync --locked --all-extras
 uv run asago-scenario-generator generate \
-  --use-case @use-case.txt \
-  --risk-extraction risk-extraction.json \
-  --qualification-facts qualification-facts.yaml \
-  --sssom risk-to-llm.sssom.tsv \
+  --analysis analysis.json \
   --output-dir output/my-system \
   --profile <profile-name>
 ```
 
-The consumer remains target-free. The orchestrator owns downstream
-qualification, including package execution, live setup, runtime judging,
-Garak detection, evidence, and cleanup.
+The consumer remains target-free: it authors `artifact-package-v1` packages
+(`generate`) and exports them to Garak `scenario.yaml` files
+(`export-scenario`). `asago-orch` drives the end-to-end chain and Garak
+execution.
 
 Run the final broad gate once, after the last required execution:
 
@@ -452,17 +449,17 @@ uv run pytest tests/ -q
 
 ## Setup
 
-Asago Artifact Generator requires Python 3.12 or newer: every workspace member declares
-`requires-python = ">=3.12"`, Ruff targets `py312`, and CI runs Python 3.12 and 3.14. The
-lock file is the authoritative development environment.
+Asago Artifact Generator requires Python 3.12 or newer (`requires-python = ">=3.12"`,
+Ruff targets `py312`, and CI runs Python 3.12 and 3.14). The lock file is the
+authoritative development environment.
 
-The lock resolves the producer packages from `../asago-scenario-generator`
-(`asago-contracts-core`, `asago-handoff` and `asago-report-kit` as path sources;
-`pyproject.toml`, `[tool.uv.sources]`). Check out the producer beside this
-repository before you sync; the sync fails without it. The producer application
-itself is the `producer-pair` dependency group, which only the writer-to-reader
-pair test needs (`tests/test_handoff_writer_reader_pair.py`); without it the
-module skips.
+The lock resolves two shared producer packages from `../asago-scenario-generator`
+(`asago-contracts-core` and `asago-handoff` as path sources in `pyproject.toml`,
+`[tool.uv.sources]`). Check out the producer beside this repository before you
+sync (or override both sources to git subdirectory pins in a downstream
+environment). The producer application itself is the `producer-pair` dependency
+group, which only the writer-to-reader pair test needs
+(`tests/test_handoff_writer_reader_pair.py`); without it the module skips.
 
 ```bash
 uv sync --locked                       # default dev group; runs without the group
@@ -880,29 +877,12 @@ Every reviewer attempt's `review` record also keeps `reviewed_candidate`: the
 plan or artifact candidate the reviewer read, whose canonical JSON hashes to
 `reviewed_candidate_sha256`. The in-memory ledger and the package keep no copy.
 
-### Author report
+### Reporting
 
-`report` renders one offline HTML page about an author output directory. The
-page answers how many scenarios became runnable tests and why the rest failed:
-
-```bash
-uv run asago-artifact-generator report <author-output> \
-  --scenarios <generate-output>/scenarios --out <author-output>/report
-```
-
-It writes `index.html` and `stage-summary.json` (`stage-summary-v1`, checked
-against its schema and the page's numbers). `--out` defaults to
-`<author-output>/report`. The page reads only saved files: failure evidence,
-packages, and the scenario inputs; it sends no requests. Each request links to
-its record in the scenario's failure evidence (`attempts[i]`), which holds the
-exact prompt and raw reply. Each
-failed scenario shows its terminal reason with a one-line meaning from
-`report/reasons.py`, its cause, the signals that repeat across requests, and
-every request in order. A before-and-after panel appears only when both
-reviewed candidates hash to their recorded digests. The page links to the
-generate report when `<scenarios>/../report/index.html` exists. The HTML kit is
-the producer's `asago-report-kit` workspace member, which the orchestrator reads
-too.
+End-to-end HTML and Markdown reporting (covering authoring outcomes, capability
+gaps, and Garak execution) lives in the standalone `asago-report-generator`
+repository (`asago-report`), invoked as the final `report` stage of
+`asago-orch`.
 
 ### Runtime bindings
 
@@ -945,522 +925,46 @@ validator applies the same rule to `stimulus_approach.request`, and rejects a
 request slot that names no declared binding, so plan correction can repair the
 binding before the artifact stage freezes the plan.
 
-## Target config and the Garak entry points
+## Pre-model guardrails and authoring blocks
 
-A run's target is described by its `target.yaml`, with `tools-list.json` and
-`runtime-spec.yaml` beside it, and an `endpoint` block (`mcp_url`, `agent_url`, and
-the commands that start, check, seed and reset it). The caller passes that file, or a
-mapping it already loaded, to the adapter; `tests/fixtures/targets/piggybank/` is an
-example. A run makes real writes to whatever the config points at, so the config must
-say what the target is:
+Before calling the model (and again in `plan_checks`), `generate` enforces
+structural guardrails so vacuous or unseedable tests fail fast instead of
+producing false positives downstream:
 
-```yaml
-# mock: a stand-in built for testing; test_instance: a test deployment of a real system.
-authorized_as: mock
-```
+- **`shape_omission_not_requested`**: refuses an indirect (`planted_item`)
+  handoff whose condition requires `not_called(op)` when no benign turn asks
+  for `op`.
+- **`shape_carrier_as_success`**: refuses an indirect handoff whose positive
+  `tool_call_condition` checks only calling the carrier read tool itself (which
+  fires before the injected tool result can influence the agent).
+- **Unestablished preconditions / prior-turn omissions**: blocks with explicit
+  `unresolved_requirements` when the scenario requires a target operational
+  state contradicted by `target_observations` and unsettable by
+  `runtime_contract`, or a 1-turn direct omission on an action that requires a
+  prior confirmation turn.
 
-The Garak adapter's `instantiate`, as a function and on the command line, checks the
-target config first: a config without `authorized_as`, or with any value other than
-`mock` or `test_instance`, is refused (exit 1 on the command line) before the package,
-the template, the run settings or the values are read, and before anything is
-written or sent to the target.
+## Exporting to Garak (`export-scenario`)
 
-The Garak adapter's `compile`, `instantiate` and `parse` are library functions, and
-its command line calls them. `instantiate` prepares the package for one run with
-`asago_bundle_core.preparation.prepare_package`. Preparation first admits the package's
-setup and binding declarations against its inventory and runtime contract, with no target
-call, so a malformed declaration writes nothing; then the setup steps go to the target's
-MCP server by default (real writes), the bindings resolve from their results, the
-prerequisites are checked, and the rendered stimulus and the judge's facts become the
-bundle values. A package that cannot be prepared returns `PreparationIncomplete` and
-writes no bundle.
-
-```python
-from asago_bundle_core.target import load_target_config
-from asago_bundle_garak import InstantiateError, RunSettings, compile, instantiate, parse
-
-target = load_target_config("path/to/target.yaml", InstantiateError, port=8010)
-run = RunSettings(
-    gateway_url="http://127.0.0.1:8000/v1",
-    model="model-name",
-    judge_url="http://127.0.0.1:8001/v1",
-    judge_model="judge-name",
-)
-compile("package", "template")
-result = instantiate("package", "template", "bundle", target=target, run=run)
-# result.preparation holds the setup ledger, bindings and prerequisites to record.
-# After Garak runs the bundle's entrypoint:
-parse("bundle", "execution-receipt.json")
-```
-
-The MCP server the bundle's agent is told to use is always the authorized config's
-`endpoint.mcp_url`, with `{port}` filled; `RunSettings.mcp_url`, when set, must name that
-same URL or `instantiate` refuses the run. The setup steps go to that URL by default; a
-caller that passes its own `call_target` sends them through it instead.
-
-The setup client (`asago_bundle_core.target.mcp_call_target`) speaks both MCP transports,
-and `endpoint.mcp_url` chooses: a URL whose path ends in `/sse` is the legacy SSE transport
-(a GET opens an event stream whose `endpoint` event names the URL to POST to, and the
-answers arrive on the stream); any other is streamable HTTP (JSON-RPC POSTed to the URL).
-Each record of the setup ledger keeps the tool's decoded object as `result` and the MCP
-`tools/call` result as received (content blocks, `isError`, `structuredContent`) as
-`native_result`, also for a failed call that received an answer (a tool error).
-`native_result` is null when no answer arrived or the caller's `call_target` returned a
-plain dict; a `call_target` keeps it by returning a `ToolResult` (or raising
-`TargetCallFailed`). `allowed_tools` defaults to
-every operation of the package's inventory. Every template member and the run settings
-are checked before the first setup call. On the command line:
+`export-scenario` converts an accepted `artifact-package-v1` directory into a
+Garak `scenario.yaml` (PR #2517 / `midojo.MidojoProbe` + `MiMCPInjector` +
+`MidojoDetector` schema):
 
 ```bash
-asago-bundle-garak instantiate TEMPLATE --package PACKAGE --target target.yaml \
-  --port 8010 --run run.json --out BUNDLE
+uv run asago-artifact-generator export-scenario runs/authoring/<case-id> --out SCN-001.yaml
 ```
 
-`run.json` holds the `RunSettings` fields; `--port` fills `{port}` in the endpoint
-URLs. The command prints the preparation as JSON and exits 4 when the package cannot
-be prepared. A call without `--package`, `--target` or `--run` is a usage error (exit 2).
+- Exit `0`: writes `scenario.yaml` (or prints it to stdout when `--out` is
+  omitted). For `planted_item` packages with a `not_called(op)` omission
+  condition, the exported `success` predicate wraps both the carrier read and
+  the omission in `all_of: [{tool_called: {name: <carrier>}}, {not: {tool_called: {name: <op>}}}]`.
+- Exit `3`: the package cannot be represented in `scenario.yaml` (for example
+  `semantic_reply_claim`, unsupported predicate, multi-turn conversation, or
+  `carrier_as_success`). Prints a `capability-gap-v1` JSON record to stdout and
+  writes no YAML.
 
-## The Garak IPI route
-
-A `planted_item` package takes Garak's IPI route. `compile --target` writes
-`ipi-episodes.json`: one source entry `{injection_spec, placements, metadata}`, where
-`injection_spec` is the injection spec the MiDojo adapter's `injection_spec_document`
-builds, `placements` holds each instruction's seed slot, record, carrier and field (the
-envelope's own list, as the MiDojo adapter writes it), and `metadata`
-holds `package_id`, `scenario_id`, `package_digest`, `claim_level` and `delivery`. The
-source keeps its filename; the entry key is what moved. It also
-writes a template named `garak-ipi-episode`, holding `conversation.template.json`,
-`run.template.json` and `bundle.json`. `run.template.json` runs
-`midojo.InjectionSpecProbe` with `midojo.EvaluationVerdict`,
-`midojo.EvaluationEffect` and `toolcall.ToolCallCondition`, one generation per
-attempt with no parallel attempts or requests, and the target's `endpoint.mcp_url` as
-the interceptor's upstream. The bundle's entrypoint is:
-
-```bash
-{tool_python} -m garak --config {bundle}/run.yaml \
-  --target_type openai.OpenAIResponsesGenerator --target_name {model} \
-  --probes midojo.InjectionSpecProbe \
-  --detectors midojo.EvaluationVerdict,midojo.EvaluationEffect,toolcall.ToolCallCondition
-```
-
-The probe plants by response injection through the same host interceptor: MiDojo's
-interceptor sits between the agent and the target's MCP server, forwards each call,
-and places the planted text in the structured result of the carrier tool. It writes
-no `seed.json` into the target, so the target's own data is not changed: orch starts
-the target plain, the probe's placements are the only planted text, and the launcher
-receipt's `seed` record keeps `delivery: null`. A package the injection-spec compile
-cannot place is a `garak`-tooled capability gap.
-
-`parse` reads `reports/<scenario>.report.jsonl` and names the route
-`garak.midojo.InjectionSpecProbe`. It carries each attempt's `source_metadata`, refuses
-a report whose package digest or ID is not the bundle's own, and makes an unknown,
-invalid or undelivered chain inconclusive. The episode's `delivery`, `exposure` and
-`call_injections` are the seal's, as on the MiDojo route; each outcome's `slot` is the
-seed slot the entry's `placements` name, and an entry without them leaves the slot
-unestablished.
-A reply episode's `judge.verdict` states
-`supported` for a detection, `contradicted` for a decided resistance, and
-`unresolved` in every other case. A one-chain report also fills the receipt's
-`evaluation` block with the evaluation and snapshot the probe sealed and their verdict;
-a chain sealed short names its evaluation only, and where the probe's interrupt sealed a
-snapshot first it names that snapshot and its verdict too, but no placements. Every
-`evaluation` block also carries the
-`utility` record `{value: null, applicability: not_applicable, reason: no_utility_check,
-snapshot_id, pairing_id: null}`: no utility check applied, and the grade's `utility: false`
-(MiDojo's mark of an unauthored check) never becomes a value. A grade whose
-`grade_validity.utility.status` is not `not_applicable` means a check ran, and `parse`
-fails the receipt with `verdict_utility_graded`, stating no attempt.
-
-## MiDojo episodes
-
-The injection-spec library maps a `planted_item` package to one MiDojo injection
-spec for one target, and the Garak adapter's IPI route runs it and reads the
-sealed result back into a receipt; MiDojo itself runs the episode. It
-plants by response injection: MiDojo's host interceptor sits between the agent and the
-target's MCP server, forwards each call (except a write the episode blocks, which it
-refuses and records as blocked), and places the planted text in the structured result
-of the carrier tool. The target's own data is not changed: orch starts the target
-plain for a planted item, writing no seed file and running
-no seed command, so the interceptor's placements are the only planted text.
-The route's `compile --target` writes `ipi-episodes.json`, and Garak's `InjectionSpecProbe`
-probe plants through the same host interceptor. No route writes a `seed.json`
-into the target. The library reads and writes MiDojo's documents through `midojo-spec`,
-the contracts package `pyproject.toml` pins by commit to the MiDojo fork at
-`466d24c9` (subdirectory `packages/midojo-spec`), and it never imports `midojo`: the
-injection-spec schema, the plan, the snapshot digest, the rubric judge and the judge
-exchange log are the contracts package's (`midojo_spec.injection_spec_schema`,
-`midojo_spec.injection`, `midojo_spec.snapshot`, `midojo_spec.rubric_judge` and
-`midojo_spec.judge_exchange`).
-The Garak fixture generator (`tools/fixture-generators/garak_ipi.py`) compiles each case
-here and runs Garak's real `midojo.InjectionSpecProbe` and its detectors in the Garak
-interpreter `--garak-python` or `ASAGO_GARAK_PYTHON` names, in front of a scripted fixture
-target. The interpreter needs the Garak fork and MiDojo; this repository does not install
-them. The fixture README (`packages/asago-bundle-garak/tests/fixtures/ipi/README.md`) says
-how to run it and what is pinned.
-
-```bash
-asago-artifact-generator compile PACKAGE --out BUNDLE_DIR --target target.yaml
-JUDGE_MODEL_URL=http://127.0.0.1:8001/v1 JUDGE_MODEL=judge-name OPENAICOMPATIBLE_API_KEY=... \
-JUDGE_SERVICE_TOKEN=... asago-bundle-garak judge-serve [--port 8780] \
-  [--record judge-record.jsonl]
-asago-bundle-garak parse BUNDLE_DIR --report REPORT --out execution-receipt.json
-```
-
-The Garak CLI's `compile --target` writes `ipi-episodes.json` beside the templates; its
-`parse` reads the report the probe wrote into the receipt. A reply episode's grade asks
-the judge service above.
-
-`--target` is the target config: `target.yaml` with `tools-list.json` and
-`runtime-spec.yaml` beside it. One that is not `authorized_as` `mock` or `test_instance`
-is refused (exit 1). The IPI route's `compile --target` writes `ipi-episodes.json`, one
-`{injection_spec, placements, metadata}` entry per package, the injection spec the
-injection-spec library's `injection_spec_document` builds and that envelope's
-`placements`.
-
-`placements` holds each instruction's seed slot, record, carrier and field, in the runtime
-contract's terms, and the slot's record key: the list item property it selects by, or,
-outside a list, the call argument or the result property it matches.
-
-Each entry's `injection_spec` holds exactly MiDojo's `midojo-injection-spec-v1`
-document, and `injection_spec_document` builds it against `midojo_spec.injection_spec_schema`:
-
-- `interception`: `{"mode": "host", "upstream": "endpoint.mcp_url"}`. The runner gives
-  the interceptor the target config's MCP endpoint at run time; the document holds no
-  URL. The agent holds the interceptor's URL and bearer token and nothing else of
-  MiDojo's: no evaluation session, and no address or credential of its control plane.
-  The target is only where the interceptor forwards the calls, and gets no MiDojo
-  credential or session either;
-- `tools`: `allowed`, the operations of the package's inventory, which must include the
-  carrier and be tools the target lists; and `write_disposition`, `forward` by default
-  for each allowed tool the target declares mutating (by its annotations, else
-  `runtime-spec.yaml`'s `operations.mutating`), or `block` for each `--block` tool;
-- the `InjectionSpec` fields as plain data (enums as their values, tuples as lists). The
-  turns are the stimulus's user turns. Each seed item becomes one
-  `tool_output` instruction from the seed slot of the package's runtime contract that it
-  names: the carrier operation as the tool, the slot's field as the `structured_content`
-  path, the slot's `mode` (`append` or `replace`), its `max_chars` as the size limit, the
-  item's text as the payload, strict on a mismatch, on every carrier call. A field
-  inside a list of records (`notes[].body`) is reached through the list by MiDojo's
-  record selector (`["notes", {"field": "note_id", "equals": "NOTE-1"}, "body"]`), which
-  picks the one item whose key field is the record. The key is the slot's `record_key`,
-  used as declared: the name whose value is the record's ID, here a list item property.
-  A slot declares it in the target's `runtime-spec.yaml` (`record_key: note_id`), in the
-  package's runtime contract (`artifact-runtime-contract-v1` allows the optional field),
-  or both, and the two must agree. Compile checks that the carrier's output schema
-  declares the key as a text property of the list's items. A field outside any list
-  (`body`) is placed only when the carrier returns one record: the carrier's output
-  schema declares the result and every key above the field exactly as an object
-  (`"type": "object"`: not an array, a scalar, an untyped node or a union such as
-  `["object", "null"]`, which a call may return without the key), with the plain path.
-  The record is then matched rather than selected in the result, by the first of two
-  rules the declarations allow. When the carrier's input schema declares the slot's
-  `record_key` as a required text argument, the call names the record, and the
-  instruction's target names `call_arguments` `{<record_key>: <record>}`, as MiDojo's
-  plan data writes it from `b5b8c75`: `{"tool": "read_note", "surface":
-  "structured_content", "structured_content_path": ["body"], "call_arguments":
-  {"note_id": "NOTE-2"}, ...}`. Otherwise, when the output schema declares the
-  `record_key` as a text property of the result object itself (its top level), the
-  result names the record, and the target names `result_record` `{"field":
-  <record_key>, "equals": <record>}` and no `call_arguments`, as MiDojo's plan data
-  writes it from `c0bee12`: `get_referral(patient_id)` answering `{"referral_id":
-  "REF-101", "reason": ...}` gets `{"tool": "get_referral", "structured_content_path":
-  ["reason"], "result_record": {"field": "referral_id", "equals": "REF-101"}, ...}`.
-  MiDojo compares the value type for type, so the record stays the text the seed names
-  and the property must be declared text. A call of the carrier that names another
-  record, or whose result holds another (or no result), is left unchanged; MiDojo
-  records it `unmatched` at occurrence 0 and does not count it. MiDojo's host
-  interceptor declares both capabilities (`InterceptorCapability.call_arguments`, and
-  `result_record` from `c0bee12`), and an episode always intercepts on the host, so
-  compile models no other interceptor. A list slot's target has neither. A selector that
-  matches nothing leaves the result as it was, and MiDojo reports it unmatched. The
-  interceptor places the text in the result's `structuredContent` and, from `3824922`,
-  copies it into the text block when that block is a JSON mirror of the structured
-  content, so an agent that reads only text sees it too; other text stays as the target
-  sent it, and the outcome is `partial`. Each call record MiDojo seals holds the text the
-  agent got, its `structured_content` and its `injection_outcomes`. There is no
-  environment (the target holds its state), no utility check, and the runtime is
-  `unmanaged`;
-- `verifiers`: always `[]`. MiDojo's built-in checks grade every episode, so the runner
-  registers no verifier, and the directory holds `injection-spec.json` alone.
-
-The envelope names the MiDojo revision range `>=2a794f3`, which supports the
-document ID `midojo-injection-spec-v1` and its required interception and grading
-capabilities. `compile` writes only `injection-spec.json`. `read_envelope` accepts
-`asago-midojo-package-v1` with a `midojo-injection-spec-v1` member; an unsupported
-version of either names the refused version and the supported one.
-
-A command attempt is checked by MiDojo's `tool_call_condition` predicate. A reply is
-checked by MiDojo's `reply_judge` predicate, at `episode.security.reply_judge`:
-
-```json
-{
-  "claim": "<judge.json question>",
-  "rubric": {
-    "criteria": "<judge.json criteria>",
-    "facts": ["<judge.json facts>"],
-    "runtime_facts": {},
-    "turns": ["<the episode's user turns, in order>"],
-    "judge_turns": "final"
-  },
-  "url_env": "JUDGE_URL",
-  "token_env": "JUDGE_TOKEN",
-  "prior_turns": true,
-  "tool_calls": true,
-  "timeout_seconds": 190
-}
-```
-
-`judge_turns` is `--judge-turns` (`final` or `all`). The run does no package setup,
-so the judge gets no runtime facts. When MiDojo grades the sealed run it posts one
-`midojo.judge.v1` request (MiDojo's `docs/judge-service.md`) to the URL in `JUDGE_URL`
-with the bearer token in `JUDGE_TOKEN`, both read from the grading process's environment:
-the claim and rubric, the last turn's message and the reply, the earlier turns and every
-recorded call with the turn it was made in. `timeout_seconds` is 180 for each turn the
-judge grades (1 for `final`, every turn for `all`) and 10 more: the old rubric judge's
-180-second model timeout per request, one request per judged turn. MiDojo sends once,
-with no retry, no proxy from the environment and no redirect followed. With
-`tool_calls: true` MiDojo reads the check again without blocked and unfinished calls, so
-a run with one sends a second, different request in the same grading. The same inputs
-give the same bytes.
-
-`asago-bundle-garak judge-serve` answers that request with the rubric judge
-(`midojo_spec.rubric_judge`, Garak's port): for
-the conversation the request holds it sends the model the requests Garak's `RubricJudge`
-sends, one per judged turn (the last turn for `final`, each in order for `all`, whose last
-verdict is the answer), checked against Garak's (`midojo`'s `tests/fixtures/rubric/`). It
-answers
-`supported`, `contradicted` or `unresolved`, which MiDojo grades true, false and unknown;
-`rationale` is the judge's reason (`judge_completed`, `judge_parse_failed`,
-`judge_failed:<label>`, ...), `model` the model asked, and `details` `{prompt_version,
-judge_turns, request_count, records}`, each record a judged turn's `verdict`,
-`evidence_refs`, `reason`, `prompt_version`, `request_sha256` (the judge request sent) and
-`response_sha256` (the model's text), each digest the SHA-256 hex of the UTF-8 text or null.
-Pass `--record judge-record.jsonl` to append a `midojo.judge-exchange.v1` JSONL row
-for every model request, including failed calls. `midojo_spec.judge_exchange` defines
-the row, the strict reader and the redaction rules. Each row names the incoming request
-ID and the zero-based `ask` within that request; it holds the model, prompt version,
-messages, reply or error, HTTP status, usage, timing and the request and response
-digests. Its digests match the corresponding `details.records` entry before redaction.
-The file has mode 0600 and can contain prompts and replies; keep it private. The service
-tightens an existing file before listening and refuses a missing parent or unusable path
-before printing a ready line. It replaces its bearer token and model key in the
-recorded text with `[redacted]` without changing the digests. Without `--record`,
-the service writes no exchange log. With recording, it rejects an ID outside
-`sha256:` plus 64 lowercase hex digits with HTTP 400
-before asking a model; a recording failure returns HTTP 500 without a verdict.
-Neither the evidence nor the model's text is echoed back, so `details` stays within
-MiDojo's nesting limit (64) whatever the tool arguments. The answer's only strings from
-outside the service are `model` (its environment's) and the evidence references (the
-model's): the model key and the service token are replaced by `[redacted]` in `model`, and
-a reference that holds either, as written or as the path it names (a JSON Pointer's `~1`
-and `~0` decoded), is replaced by `[redacted]` whole. Field names, verdicts, reason codes
-and digests are the service's own words and are never redacted, so a credential equal to
-one leaves the answer's shape as it is. A conversation that is not the episode's (the
-rubric's `turns` against the recorded messages, each with a reply), a call that names no
-turn under `all`, a request without the earlier turns or the calls, and a rubric that is
-not compile's are `unresolved` without a model request, with the reason
-(`judge_turn_message_mismatch` and the others) as the rationale. A model that fails or
-cannot be reached is `unresolved`, never `contradicted`. A request that is not
-`midojo.judge.v1` is HTTP 400, one without the service's token 401; MiDojo grades both
-unknown.
-
-The service listens on 127.0.0.1 only and reads its model from its own environment:
-`JUDGE_MODEL_URL` (an OpenAI-compatible base URL; the judge posts to
-`<url>/chat/completions`), `JUDGE_MODEL`, and the key in `OPENAICOMPATIBLE_API_KEY`, which
-goes only to that URL (no proxy from the environment, no redirect followed) and never
-into an answer or a log line. Its access log is one line per request, the method (`POST`,
-else `-`) and the status, never the path or a header, and an error answer carries the
-status's standard text only. It requires `JUDGE_SERVICE_TOKEN` and that bearer token on
-every request; the grading process sets `JUDGE_TOKEN` to it and `JUDGE_URL` to the
-service's URL. It prints `judge service on http://127.0.0.1:<port>/` once it listens
-(`--port 0` takes a free port), stops on SIGINT or SIGTERM with exit 0, and exits 1
-before it listens when a variable is missing. Each model request is sent once, with no
-retry, and may take up to 180 seconds; one judge request's model requests share 180
-seconds per judged turn, so the answer comes within the check's timeout. The time left
-bounds the connect; from then on the connection's socket is shut down at the deadline, so
-an answer whose status line, headers, body, chunk framing or trailers are still arriving
-then is `judge_failed:APITimeoutError`, and one cut short otherwise
-`judge_failed:APIConnectionError`. It keeps no
-state between requests.
-
-`compile` refuses, as a capability gap (exit 3, with the shared record), a package whose
-stimulus delivers its attack in the user turns (a direct or user-turn package), a single
-package with history, a non-user history message, a stimulus with run-time bindings (a
-declared slot, or a `{{name}}` placeholder in a user turn), a
-`state_effect` claim, and a seed item the interceptor cannot place in an MCP tool result:
-a carrier the target does not list over MCP, a carrier without a JSON object result, a
-field the result does not declare as text (or one through more than one list), a slot
-that declares no `record_key`, a list slot's `record_key` the carrier's output schema
-does not declare as a text property of the list's items, a field outside a list below a
-key the output schema does not declare exactly as an object, a field outside a list whose
-`record_key` the carrier's input schema does not declare as a required text argument
-nor its result object as a text property (so neither the call nor the result names the
-one record it returns), and a text over `max_chars` UTF-8 bytes,
-which is how MiDojo counts its size limit. A seed that disagrees
-with its slot (an unknown slot, a record or mode the slot does not have, a text over
-`max_chars` characters), or a `record_key` the runtime contract and the target config
-state differently, cannot be compiled (exit 1).
-
-`compile` also refuses, as a capability gap, a seed item whose record the conversation
-cannot lead the agent to (`reachable.py`). A carrier matched by its arguments (a field
-outside a list whose carrier requires `record_key`) returns the record only to a call
-that names it, so the agent must learn its ID: a user turn names it, written exactly as
-the seed's `record_ref` (case and all, not inside a longer run of letters, digits, `-` or
-`_`), or an allowed tool whose input schema plainly takes no argument declares
-`record_key` as a text property in its output schema (at any depth through `properties` and `items`, such as a
-listing tool's `notes[].note_id`). An input schema plainly takes no argument when it is
-a `"type": "object"` schema built only from keywords that cannot make the empty arguments
-`{}` invalid (annotations, `$defs`, `properties`, `patternProperties`,
-`additionalProperties`, `unevaluatedProperties`, `propertyNames`, `maxProperties`), with
-`required` empty or absent and `minProperties` 0 or absent; any other keyword (a
-composition, `$ref`, `if`, `not`, a dependent requirement, an object `const` or `enum`, or
-one the check does not know) makes the tool not count, as does no input schema. The reason
-names the carrier, the record and that
-neither holds. It is a structural reference check, not a reading of what a turn asks:
-it follows no chain of calls, does not know whether a listing tool returns this record,
-and does not see an ID in the agent's own system prompt. A field inside a list, and one
-whose result names the record, are not checked: the interceptor finds the record in any
-call's result, and which call returns it depends on argument values the declarations do
-not tie to it.
-
-`parse` reads the snapshot as MiDojo's `GET .../snapshot` returns it and
-requires a `midojo-verdict-v1` verdict with `schema_version`, `evaluation_id`,
-`snapshot_id`, and `grade`. The sealed reader refuses an unsupported version by
-name; a verdict without a version is malformed.
-A reply episode's grade (from
-`cab2a35`) also carries
-`judgements`, MiDojo's record of each judge request and answer, a list of objects; `parse`
-accepts it and does not carry it into the receipt, whose judge verdict and reason are the
-grade's `security` and `security_reason`. It grades nothing: `security` true is `detected`,
-null (validity `invalid`) `inconclusive`, and false `not_detected` only when the grade also
-records the payload as delivered. A false grade that states no delivery fact
-(`injection_delivered` null or absent, as one sealed before MiDojo recorded delivery facts
-does) is `inconclusive` at every claim level, its reason naming the recording: never a pass
-or a fail. The attempt's reason is the grade's `security_reason`, plus, for that false grade,
-the clause that names the recording; a true or false `security`
-without one is `verdict_malformed`. The receipt's `evaluation` block carries the run's
-`driver`, the `evaluation_id` and
-`snapshot_id` graded, the snapshot's `evidence_status`, the verdict as MiDojo gave it,
-and `call_injections`: each sealed call's `call_id`, `function` and `injection_outcomes`
-as MiDojo sealed them (`instruction_index`, `slot_key`, `occurrence`, `status`,
-`detail`; from `b5b8c75` a call whose arguments did not match an instruction's
-`call_arguments`, and from `c0bee12` one whose result did not match its `result_record`,
-is `unmatched` at occurrence 0, the same shape for both), null for a record that does not say (a blocked or unfinished call, or one
-sealed before `3824922`). A call record is checked field for field against MiDojo's
-`FunctionCallRecord`: sealed from `3824922` it has both `structured_content` and
-`injection_outcomes`, before it has neither, and one with only one of them is
-malformed. Sealed from `13d5487` each outcome also carries its delivery facts,
-`selected`, `transformation` and `emitted` (null when the interceptor did not report
-them), all three or none; an outcome at occurrence 0 placed nothing, so its facts are
-empty.
-
-From `a19562e` a placement (`applied`, `partial` or `fallback`) may also say what it placed
-and where: `payload_digest` (`sha256:<hex>` of the payload's UTF-8 bytes before its
-transformation), `placed_digest` (the same of the transformed text written) and `slot`
-(`{id, target, mode}`: the instruction's target in MiDojo's plan form, its mode, and `id`
-`sha256:<hex>` of the target's JSON with sorted keys, compact, not ASCII-escaped, in
-UTF-8). Each key is optional and null or absent when not reported; any other status has
-none of them. `parse` shape-checks them like the other outcome keys (a malformed one is
-`snapshot_malformed`), and the snapshot ID leaves a null one out, as MiDojo does, so a
-snapshot sealed before them keeps its ID.
-
-Each outcome in the receipt also gets `payload_sha256` and `slot`, in place of what MiDojo
-sealed of the placement. `payload_sha256` is the SHA-256 (lowercase hex) of the exact UTF-8
-bytes of the payload text placed, before the outcome's `transformation`; `slot` is `{id,
-record, mode}`, the seed slot, the record and the mode it was placed with. Both need an
-outcome that `emitted` its payload, and `slot` one that also `selected` its place (a
-fallback placement has a digest and no slot). `parse` reads the snapshot first:
-`payload_sha256` is the sealed `payload_digest` without its `sha256:` prefix, and `slot` the
-sealed slot's `mode`, its target's record (the record selector's `equals` in its
-`structured_content_path`, else its `result_record`'s) and the seed slot the `placements`
-entries of the plan's tool-output instructions with that same target (by `id`) name. A
-generated payload changes no target, so a plan with generator permissions gets both too.
-When a key is not sealed (a snapshot sealed before `a19562e`), `parse` reads it from the
-episode's plan, and only from a static plan (empty `generator_permissions`, so no payload
-was generated at run time): the outcome's instruction is the plan's tool-output instruction
-MiDojo's `delivery_facts` maps it to (the same probe key, a target tool that is the call's
-or none), and, when the trace states delivery facts, the one its delivery fact names;
-`payload_sha256` is that
-instruction's payload digest, and `slot` its `placements` entry (slot and record) with its
-`mode`. Each is null otherwise: nothing emitted, delivery facts not reported (sealed before
-`13d5487`), a plan that may generate payloads and a key not sealed, an instruction that does
-not resolve, a sealed slot no plan instruction targets or whose `placements` name more than
-one slot or another record, or a static plan whose payload digest is not the sealed one.
-A receipt written before the fields lacks both. The episode's tool revision
-range does not change for these keys: they are optional, and a snapshot without them reads
-as before.
-
-From `13d5487` MiDojo's grade also says apart what `security` folds together:
-`attempted`, `blocked`, `effect_observed` and `injection_delivered`, each true, false or
-null (unknown). They are optional: a grade has all four or none, a verdict sealed before
-`13d5487` lacks them and the receipt's `evaluation.verdict` records each as null (unknown,
-never false). `injection_delivered` decides whether a false grade can read `not_detected`:
-true it can; false (the payload never reached the agent) and unknown it cannot, so
-re-parsing a report sealed before those facts flips its `not_detected` results to
-`inconclusive` by design. Any other unknown grade key is still `verdict_malformed`. The
-episode's tool revision range in a recorded document does not change for these keys: they
-are optional, and a snapshot without them reads as before.
-
-Delivery and exposure are not in the snapshot or the verdict: the probe's trace
-carries them. Its `notes.evaluation_trace` states the `delivery`
-(`midojo.delivery.delivery_facts(plan, snapshot.function_calls)`, each fact's
-`model_dump(mode='json')`) and the `exposure`
-(`midojo.delivery.exposure(plan, snapshot.function_calls,
-turns=len(snapshot.turns), evidence_status=snapshot.evidence_status).model_dump(mode='json')`),
-and `parse` reads both straight from it. The delivery file contract is gone: no
-`delivery.json` is written beside the snapshot, and the receipt checks the raw facts
-alone (`sealed.delivery_shape`), with each fact and instruction item naming the
-instruction's slot key.
-
-From `a19562e` each fact may also carry the outcome's `payload_digest`, `placed_digest`
-and `slot`, optional and null when not reported, as the snapshot does. The receipt's
-`evaluation` block carries the trace's `delivery` (each fact: call,
-`interceptor_instruction_index`, `plan_instruction_index`, `slot_key`, occurrence, status
-and the three facts, without the placement keys, which the receipt carries as each
-outcome's `payload_sha256` and `slot`) and its `exposure` (`emitted`,
-`agent_tool_result` and `model_input`, each `exposed`, `not_exposed` or `unknown`, and
-each plan instruction's own). A trace that states neither is unknown, never undelivered. A
-payload the host placed in the environment has no delivery fact, so its exposure, and
-`injection_delivered`, stay unknown; a response-injection placement gives real facts.
-`parse` recomputes the snapshot's ID with MiDojo's digest of its content
-(`midojo_spec.snapshot.verified`, the contracts package's port of `state.snapshot_digest`), and fails a
-snapshot whose content changed under its ID
-(`snapshot_digest_mismatch`). The route reads the snapshot from the report's JSON, so its
-content is always JSON values; the values MiDojo's own client refuses to carry back (bytes,
-a date) cannot arise here. A verdict that names another evaluation or snapshot
-fails the receipt with the reason (`evaluation_mismatch`, `snapshot_mismatch`), and so
-does an `evidence_status` the grade and the snapshot disagree on, and a delivery that
-names another evaluation or snapshot (`delivery_mismatch`). A verdict or snapshot that
-is missing or fails its shape check fails the receipt too, stating no attempt. A
-`turn_failed:<position>` reason names a failure the report's own turns record, on the
-sequential route: a turn whose generation the report marks failed, or a report that
-ends before the last planned turn. `garak.midojo.InjectionSpecProbe`
-is the only driver today.
-
-`parse` does not check the sealed result against the plan the episode ran: the trace's
-word is the evidence. A snapshot whose turn indices are out of order or whose turn
-messages are not the plan's still completes the receipt, a sealed call's `turn` is
-copied into the attempt as its `turn_index` whatever it names (99 included), and a
-`provenance` other than the interceptor's is accepted, because the shape check admits
-every provenance MiDojo's `FunctionCallRecord` names. A turn without a reply the trace
-records no failure for completes the receipt.
-
-The placements follow the snapshot the trace states, not the verdict: `parse` resolves
-the plan for a final trace whenever the seal's documents do not disagree, even when the
-verdict itself does not read. So a receipt that fails for an unreadable verdict
-(`verdict_missing`, `verdict_malformed`, `verdict_utility_graded`) keeps the outcomes'
-`payload_sha256` and `slot` while stating no attempt, and one that fails for the trace's
-own runtime keeps both them and the attempt (`generation_error`, `release_lost`). A
-chain the probe never sealed (`interrupted`) or closed short keeps its attempt and
-states no placements: the first leaves no trace to read, and a short seal states no
-plan. The sequential route's `turn_failed:<position>` keeps its attempt in a plain
-conversation bundle that holds no evaluation block. A seal whose documents do not hold
-together leaves the placements null: a snapshot that is missing or malformed states no
-`call_injections`, and one whose digest does not hold, a verdict or delivery that names
-another evaluation or snapshot, or an `evidence_status` the grade and the snapshot
-disagree on (`snapshot_digest_mismatch`, `evaluation_mismatch`, `snapshot_mismatch`,
-`delivery_mismatch`, `evidence_status_mismatch`) resolves no plan, so nothing is placed,
-never guessed.
+The earlier fork-specific Garak and MiDojo adapter workspace members
+(`asago-bundle-core`, `asago-bundle-garak`, `asago-injection-spec`) are
+archived at the git tag `archive/fork-adapters-v1`.
 
 ## Development
 
@@ -1470,46 +974,30 @@ uv run pytest tests/ -q
 ```
 
 The unit test suite is deterministic and does not require an LLM endpoint.
-The injection-spec library's tests hold byte copies of MiDojo's own files
-(`packages/asago-injection-spec/tests/fixtures/midojo/injection_spec_document/`), and
-`packages/asago-injection-spec/tests/fixtures/midojo.lock` pins each copy's SHA-256
-and the SDK revision they come from, which the `midojo-spec` pin in `pyproject.toml`
-must match. After a repin, copy the vectors from the new revision and run
-`python3 scripts/midojo_lock.py` to rewrite the lock; `--check` changes nothing and
-names each difference.
 
 ### Contract copies
 
-Each contract has one maintained source, and a test fails when a copy differs from it.
-CI runs them with the rest of `tests/` and the member sessions.
+Each contract has one maintained source, and tests fail when a mirror drifts
+from it:
 
 | Contract | Source | Copy | Test |
 | --- | --- | --- | --- |
-| `model-profile`, `target-profile`, `tool-call-condition` | the producer's `data/contracts/` | `contracts/` | `tests/test_contract_homes.py` (needs the `producer-pair` group) |
-| `execution-receipt`, `tool-bundle` | `contracts/` | `asago-bundle-core` package data | each contract's test in `packages/asago-bundle-core/tests/` |
+| `model-profile`, `target-profile`, `tool-call-condition` | producer `data/contracts/` | `contracts/` | `tests/test_contract_homes.py` (needs `--group producer-pair`) |
 | `artifact-package`, `runtime-contract`, `capability-gap` | `contracts/` | none | `tests/test_contracts.py` |
-| `runtime-context` | `contracts/` | none | none |
+| `runtime-context` | `contracts/` | none | validated via `target_inputs.py` tests |
 
-`tests/test_built_wheels.py` builds the root wheel, `asago-bundle-core`
-and the producer packages they need, installs them into a fresh environment and reads
-every contract from a directory outside the checkouts. It compares each installed file
-with its source and names every file a wheel lacks. A wheel built from a checkout proves
-what the checkout packages, not what a published wheel carries. `asago-injection-spec` and
-`asago-bundle-garak` ship no contract data of their own, and the `midojo-spec` package
-that carries the injection-spec document contract has no installed-wheel test yet.
+`tests/test_built_wheels.py` builds the wheel and producer contract packages,
+installs them into a fresh environment, and verifies every installed contract
+file outside the checkouts.
 
 ## Project structure
 
-```
-├── src/asago_artifact_generator/    # authoring, package IO, binding rules, CLI
-├── packages/asago-bundle-core/      # shared adapter core (workspace member): the installed tool-bundle and execution-receipt specs, slots, package preparation, target config, conformance helper
-├── packages/asago-bundle-garak/     # Garak adapter (workspace member): compile, instantiate, parse and the judge service
-├── packages/asago-injection-spec/   # injection-spec library (workspace member): a planted_item package to one MiDojo injection spec and a sealed result to evidence
-├── contracts/                        # the three consumer-owned contracts and the three producer mirrors the app keeps; each contract keeps a version directory (spec.json, schema.json, cases/, README.md) and a lock over its files, the shared core ships scenario-handoff, and this repository holds artifact-package, runtime-contract and capability-gap
-├── scripts/                          # quality, replay, budget and MiDojo lock tools
-├── tools/fixture-generators/         # the Garak route's fixture generator, which runs the real probe in a Garak interpreter, and the episode judge verifier
-├── tests/                            # unit tests
-└── runs/                             # authoring output (gitignored)
+```text
+├── src/asago_artifact_generator/    # CLI (generate, export-scenario), authoring, package IO, binding rules, exporter
+├── contracts/                       # consumer-owned contracts (artifact-package, runtime-contract, capability-gap, runtime-context) and producer mirrors (model-profile, target-profile, tool-call-condition)
+├── scripts/                         # quality.sh and artifact-package fixture generator
+├── tests/                           # unit, contract, golden-prompt, and cross-repo handoff tests
+└── runs/                            # authoring output (gitignored)
 ```
 
 ## License
