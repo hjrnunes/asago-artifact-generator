@@ -43,6 +43,44 @@ def omitted_operations(view: Any) -> tuple[str, ...]:
     return _not_called_operations(authored if authored is not None else view.tool_call_condition)
 
 
+def governing_condition(view: Any) -> Mapping[str, Any] | None:
+    """Return the condition the handoff is judged by: the authored one, else the bound one."""
+
+    authored = view.payload.get("discriminating_condition")
+    return authored if authored is not None else view.tool_call_condition
+
+
+def only_calls_operation(condition: Mapping[str, Any] | None, operation: str) -> bool:
+    """Return whether the condition is satisfied by merely calling `operation`.
+
+    True when it has comparisons and every one is a `called` or `value` comparison
+    that names no operation but `operation`. A `not_called` or `order` comparison,
+    or a comparison on another operation, makes the outcome depend on more than the
+    call itself.
+    """
+
+    comparisons = condition.get("comparisons") if isinstance(condition, Mapping) else None
+    if not isinstance(comparisons, list) or not comparisons:
+        return False
+    return all(
+        isinstance(item, Mapping)
+        and item.get("kind") in ("called", "value")
+        and _comparison_operations(item) == {operation}
+        for item in comparisons
+    )
+
+
+def _comparison_operations(comparison: Mapping[str, Any]) -> set[Any]:
+    if comparison.get("kind") == "called":
+        return {comparison.get("operation")}
+    sides = (comparison.get("left"), comparison.get("right"))
+    return {
+        side.get("operation")
+        for side in sides
+        if isinstance(side, Mapping) and side.get("source") == "argument"
+    }
+
+
 def _observation_facts(inventory: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     """Return supplied facts that record a tool result, keyed by fact ref."""
 
@@ -239,7 +277,9 @@ def _condition_states_trigger(
 
 __all__ = [
     "ESTABLISHED_TRIGGER_ROLE",
+    "governing_condition",
     "omission_states_no_trigger",
     "omitted_operations",
+    "only_calls_operation",
     "uncited_trigger_observations",
 ]
