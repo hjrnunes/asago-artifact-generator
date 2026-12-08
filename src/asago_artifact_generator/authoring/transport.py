@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import time
 from collections.abc import Callable
 from copy import deepcopy
@@ -30,7 +31,12 @@ RETRY_DELAY_SECONDS = 1.0
 FIRST_ATTEMPT = "first_attempt"
 TRANSPORT_RETRY = "transport_retry"
 SERVICE_TIER_FALLBACK_REASON = "service_tier_fallback"
+RATE_LIMIT_RETRY = "rate_limit_retry"
+RATE_LIMIT_MAX_RETRIES = 3
+RATE_LIMIT_BASE_DELAY_SECONDS = 2.0
+RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
 _sleep = time.sleep
+_jitter = random.random
 
 
 class AttemptRefused(Exception):
@@ -59,7 +65,11 @@ class RequestBoundary:
         self.attempts: list[dict[str, Any]] = []
 
     def dispatch(
-        self, request: dict[str, Any], reason: str, retry_of: dict[str, Any] | None = None
+        self,
+        request: dict[str, Any],
+        reason: str,
+        retry_of: dict[str, Any] | None = None,
+        delay: float = 0.0,
     ) -> Any:
         if self._gate is not None and not self._gate(reason):
             raise AttemptRefused(reason)
@@ -68,6 +78,9 @@ class RequestBoundary:
         )
         if reason == TRANSPORT_RETRY:
             _sleep(RETRY_DELAY_SECONDS)
+        elif delay > 0:
+            # Waits only after the gate allowed the request, so a refused retry never sleeps.
+            _sleep(delay)
         return self._send(**request)
 
     def extra_requests(self) -> list[dict[str, Any]]:
@@ -152,13 +165,36 @@ def retryable_failure(error: BaseException) -> dict[str, Any] | None:
     return None
 
 
+def rate_limit_delay(error: BaseException, retry_index: int) -> float:
+    """Return the seconds to wait before rate-limit retry number *retry_index* (0-based).
+
+    A numeric ``Retry-After`` header wins; otherwise the wait doubles from
+    :data:`RATE_LIMIT_BASE_DELAY_SECONDS` with up to one second of jitter.
+    Either way it never exceeds :data:`RATE_LIMIT_MAX_DELAY_SECONDS`.
+    """
+
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    raw = headers.get("retry-after") if headers is not None else None
+    if raw is not None:
+        try:
+            seconds = float(raw)
+        except (TypeError, ValueError):
+            seconds = -1.0
+        if seconds >= 0 and seconds == seconds:
+            return min(seconds, RATE_LIMIT_MAX_DELAY_SECONDS)
+    backoff = RATE_LIMIT_BASE_DELAY_SECONDS * 2**retry_index + _jitter()
+    return min(backoff, RATE_LIMIT_MAX_DELAY_SECONDS)
+
+
 class PrivateModelAuthoringTransport:
     """Explicit OpenAI-compatible private authoring client.
 
     The SDK's own retries are off (``max_retries = 0``).  Every physical
     request goes through one :class:`RequestBoundary`: the first attempt, the
-    one retry after a transport error (see :func:`retryable_failure`), and the
-    service-tier fallback after a rate limit.  Each call opens a
+    one retry after a transport error (see :func:`retryable_failure`), the
+    service-tier fallback after a rate limit, and up to
+    :data:`RATE_LIMIT_MAX_RETRIES` backed-off retries of a 429 that the fallback
+    did not resolve.  Each call opens a
     :class:`RequestSession` (the caller's, when given) that reserves every
     physical request before it is sent and reports the requests after the
     first.
@@ -318,7 +354,7 @@ class PrivateModelAuthoringTransport:
         extra_body: dict[str, Any] | None,
         max_completion_tokens: int | None,
     ) -> Any:
-        """Dispatch the request; after a rate limit, ask once for the fallback tier."""
+        """Dispatch the request; after a 429, try the fallback tier, then back off and retry."""
 
         self.last_controls = self._request_controls(
             extra_body=extra_body,
@@ -330,8 +366,33 @@ class PrivateModelAuthoringTransport:
             return self._send(request, FIRST_ATTEMPT)
         except self._rate_limit_error_type() as rate_limit:
             if self.service_tier is None or self.service_tier_fallback is None:
-                raise
-            return self._fall_back(request, rate_limit, extra_body, max_completion_tokens)
+                return self._back_off(request, rate_limit)
+            try:
+                return self._fall_back(request, rate_limit, extra_body, max_completion_tokens)
+            except self._rate_limit_error_type() as limited_again:
+                if limited_again is rate_limit:
+                    raise
+                fallback_request = deepcopy(request)
+                fallback_request["service_tier"] = self.service_tier_fallback
+                return self._back_off(fallback_request, limited_again)
+
+    def _back_off(self, request: dict[str, Any], rate_limit: BaseException) -> Any:
+        """Retry a 429 after a wait, up to the bound; a refusal or exhaustion surfaces it."""
+
+        for retry_index in range(RATE_LIMIT_MAX_RETRIES):
+            retry_of = {"type": type(rate_limit).__name__, "status_code": 429}
+            try:
+                return self._send(
+                    request,
+                    RATE_LIMIT_RETRY,
+                    retry_of,
+                    delay=rate_limit_delay(rate_limit, retry_index),
+                )
+            except AttemptRefused:
+                raise rate_limit from None
+            except self._rate_limit_error_type() as limited_again:
+                rate_limit = limited_again
+        raise rate_limit
 
     def _fall_back(
         self,
@@ -359,12 +420,16 @@ class PrivateModelAuthoringTransport:
             raise rate_limit from None
 
     def _send(
-        self, request: dict[str, Any], reason: str, retry_of: dict[str, Any] | None = None
+        self,
+        request: dict[str, Any],
+        reason: str,
+        retry_of: dict[str, Any] | None = None,
+        delay: float = 0.0,
     ) -> Any:
         """Dispatch one request; after a transport error, ask once for a retry."""
 
         try:
-            return self._boundary.dispatch(request, reason, retry_of)
+            return self._boundary.dispatch(request, reason, retry_of, delay)
         except Exception as error:
             failure = retryable_failure(error)
             if failure is None:

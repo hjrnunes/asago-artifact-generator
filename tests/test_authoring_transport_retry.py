@@ -42,6 +42,31 @@ _framed, _authoring_inventory, _authoring_plan, _authoring_runtime_contract = wo
 _REQUEST = httpx2.Request("POST", "https://private.invalid/v1")
 
 
+def _status(status: int, **headers: str) -> openai.APIStatusError:
+    response = httpx2.Response(status, headers=headers, request=_REQUEST)
+    cls = {
+        401: openai.AuthenticationError,
+        403: openai.PermissionDeniedError,
+        422: openai.UnprocessableEntityError,
+        429: openai.RateLimitError,
+    }[status]
+    return cls("failed", response=response, body=None)
+
+
+def _rate_limited(retry_after: str | None = None) -> openai.RateLimitError:
+    error = _status(429, **({"retry-after": retry_after} if retry_after is not None else {}))
+    assert isinstance(error, openai.RateLimitError)
+    return error
+
+
+@pytest.fixture
+def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr(transport_module, "_sleep", waits.append)
+    monkeypatch.setattr(transport_module, "_jitter", lambda: 0.0)
+    return waits
+
+
 def _transport(client: FakeOpenAI, **options: Any) -> PrivateModelAuthoringTransport:
     return private_transport(client=client, **options)
 
@@ -120,10 +145,12 @@ def test_two_transport_errors_surface_after_exactly_two_requests(
     [
         openai.APITimeoutError(request=_REQUEST),
         status_error(400),
-        status_error(429),
         status_error(404),
+        _status(401),
+        _status(403),
+        _status(422),
     ],
-    ids=["timeout", "400", "429", "404"],
+    ids=["timeout", "400", "404", "401", "403", "422"],
 )
 def test_other_provider_errors_are_never_retried(failure: BaseException) -> None:
     client = scripted_client([failure])
@@ -135,6 +162,117 @@ def test_other_provider_errors_are_never_retried(failure: BaseException) -> None
 
     assert len(client.requests) == 1
     assert session.outcome() == RequestOutcome(attempts=1)
+
+
+_RATE_LIMIT_RETRY_OF = {"type": "RateLimitError", "status_code": 429}
+
+
+def test_a_429_succeeds_on_the_second_retry_and_records_each_attempt(
+    slept: list[float],
+) -> None:
+    client = scripted_client([_rate_limited(), _rate_limited(), chat_completion('{"ok": true}')])
+    session = RequestSession()
+
+    response = _transport(client).complete(prompt_packet(), session)
+
+    assert response.raw == b'{"ok": true}'
+    assert len(client.requests) == 3
+    assert slept == [2.0, 4.0]
+    assert session.outcome() == RequestOutcome(
+        attempts=3,
+        retries=(
+            {"attempt": 2, "retry_of": _RATE_LIMIT_RETRY_OF, "reason": "rate_limit_retry"},
+            {"attempt": 3, "retry_of": _RATE_LIMIT_RETRY_OF, "reason": "rate_limit_retry"},
+        ),
+    )
+
+
+def test_a_429_retry_after_header_sets_the_wait_and_is_capped(slept: list[float]) -> None:
+    client = scripted_client(
+        [_rate_limited("7"), _rate_limited("500"), _rate_limited("soon"), chat_completion()]
+    )
+
+    _transport(client).complete(prompt_packet())
+
+    assert slept == [7.0, 60.0, 8.0]
+
+
+def test_the_backoff_is_capped_at_sixty_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transport_module, "_jitter", lambda: 1.0)
+
+    assert transport_module.rate_limit_delay(_rate_limited(), 2) == 9.0
+    assert transport_module.rate_limit_delay(_rate_limited(), 10) == 60.0
+
+
+def test_a_429_that_never_clears_stops_after_three_retries(slept: list[float]) -> None:
+    client = scripted_client([_rate_limited() for _ in range(5)])
+    session = RequestSession()
+
+    with pytest.raises(openai.RateLimitError):
+        _transport(client).complete(prompt_packet(), session)
+
+    assert len(client.requests) == 1 + transport_module.RATE_LIMIT_MAX_RETRIES == 4
+    assert len(slept) == 3
+    assert session.outcome().attempts == 4
+
+
+def test_a_refusing_session_surfaces_the_429_without_waiting(slept: list[float]) -> None:
+    first = _rate_limited()
+    client = scripted_client([first, chat_completion()])
+    session = RequestSession(lambda reason: reason == FIRST_ATTEMPT)
+
+    with pytest.raises(openai.RateLimitError) as raised:
+        _transport(client).complete(prompt_packet(), session)
+
+    assert raised.value is first
+    assert len(client.requests) == 1
+    assert slept == []
+    assert session.outcome() == RequestOutcome(attempts=1)
+
+
+def test_a_budget_that_runs_out_mid_backoff_surfaces_the_latest_429(slept: list[float]) -> None:
+    client = scripted_client([_rate_limited(), _rate_limited(), chat_completion()])
+    allowed = iter([True, True, False])
+    session = RequestSession(lambda reason: next(allowed))
+
+    with pytest.raises(openai.RateLimitError):
+        _transport(client).complete(prompt_packet(), session)
+
+    assert len(client.requests) == 2
+    assert session.outcome().attempts == 2
+
+
+def test_the_tier_fallback_runs_before_any_rate_limit_retry(slept: list[float]) -> None:
+    asked: list[str] = []
+    client = scripted_client([_rate_limited(), _rate_limited(), chat_completion()])
+    transport = _transport(client, service_tier="flex", service_tier_fallback="default")
+    session = RequestSession(lambda reason: asked.append(reason) or True)
+
+    transport.complete(prompt_packet(), session)
+
+    assert asked == [FIRST_ATTEMPT, SERVICE_TIER_FALLBACK_REASON, "rate_limit_retry"]
+    assert [request.get("service_tier") for request in client.requests] == [
+        "flex",
+        "default",
+        "default",
+    ]
+    assert [retry["reason"] for retry in session.outcome().retries] == [
+        "service_tier_fallback",
+        "rate_limit_retry",
+    ]
+
+
+def test_a_5xx_during_a_rate_limit_retry_keeps_the_single_transport_retry(
+    slept: list[float],
+) -> None:
+    client = scripted_client(
+        [_rate_limited(), status_error(502), status_error(502), chat_completion()]
+    )
+
+    with pytest.raises(openai.InternalServerError):
+        _transport(client).complete(prompt_packet())
+
+    assert len(client.requests) == 3
 
 
 def test_the_service_tier_fallback_keeps_its_own_rule_and_a_5xx_on_it_retries() -> None:

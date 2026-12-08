@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
+from asago_artifact_generator.authoring import transport as transport_module
 from asago_artifact_generator.authoring.core import (
     AUTHORING_THINKING_EXTRA_BODY,
     REVIEW_THINKING_EXTRA_BODY,
@@ -217,7 +218,12 @@ def send(connection: AuthoringProfile, call: dict[str, Any]):
 
 
 @pytest.mark.parametrize("case", REQUEST_CASES, ids=lambda case: case["id"])
-def test_request_case(case: dict[str, Any], tmp_path: Path) -> None:
+def test_request_case(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The producer-owned cases pin the service-tier fallback alone; this consumer's
+    # extra 429 backoff retries are covered in test_authoring_transport_retry.py.
+    monkeypatch.setattr(transport_module, "RATE_LIMIT_MAX_RETRIES", 0)
     outcome, connection = load(tmp_path, case["profile"])
     assert outcome == "loaded"
     requests, error = send(connection, {**CALL_DEFAULTS, **case["call"]})

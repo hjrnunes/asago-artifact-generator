@@ -182,13 +182,18 @@ def test_service_tier_fallback_retries_once_with_fallback_tier(
         pytest.param(
             "priority",
             "auto",
-            [status_error(429), status_error(429)],
+            [status_error(429) for _ in range(5)],
             openai.RateLimitError,
-            ["priority", "auto"],
-            id="stops-after-one-retry",
+            ["priority", "auto", "auto", "auto", "auto"],
+            id="one-fallback-then-the-bounded-rate-limit-retries",
         ),
         pytest.param(
-            None, None, [status_error(429)], openai.RateLimitError, [None], id="neither-tier"
+            None,
+            None,
+            [status_error(429) for _ in range(4)],
+            openai.RateLimitError,
+            [None] * 4,
+            id="neither-tier-only-backs-off",
         ),
         pytest.param(
             "priority",

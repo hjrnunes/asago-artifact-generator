@@ -111,8 +111,9 @@ the group the module skips and names what it needs.
   dispatch's `RequestSession`, records the attempt with its reason, and sends
   once. Retry and fallback rules only ask for another dispatch. The transport
   makes one recorded retry after a transport error (HTTP 5xx or a non-timeout
-  connection error) and nothing else retries: not timeouts, 4xx, or invalid
-  responses. The retry appears in the ledger as `transport_retries`; SDK
+  connection error), up to 3 backed-off retries after a 429 (`Retry-After`
+  honored, capped at 60s; `"reason": "rate_limit_retry"`), and nothing else
+  retries: not timeouts, other 4xx, or invalid responses. The retry appears in the ledger as `transport_retries`; SDK
   `max_retries` stays 0. The one exception is the service-tier fallback after
   a 429: it appears in `transport_retries` with `"reason":
   "service_tier_fallback"` (a transport retry carries no reason). The replay

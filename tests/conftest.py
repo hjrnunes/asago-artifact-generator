@@ -12,3 +12,4 @@ def no_transport_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     from asago_artifact_generator.authoring import transport
 
     monkeypatch.setattr(transport, "RETRY_DELAY_SECONDS", 0.0, raising=False)
+    monkeypatch.setattr(transport, "_sleep", lambda seconds: None)

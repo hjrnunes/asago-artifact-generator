@@ -111,7 +111,7 @@ controls it actually sends and keeps `max_retries=0`. `reasoning_effort` and
 `service_tier_fallback` retries one 429 once with the fallback tier. After an
 HTTP 5xx or a connection error that is not a timeout, the transport retries the
 same request once after a fixed delay of at most 2 seconds; it never retries a
-timeout, a 4xx (429 included), or an invalid response (a review response that
+timeout, a 4xx other than 429, or an invalid response (a review response that
 fails its checks is asked again by the review stage, as described under
 reviews, not by the transport). The retry reserves one
 more dispatch from the budget, and the dispatch's ledger and failure-evidence
@@ -121,7 +121,11 @@ carry no such key. The service-tier fallback reserves one more dispatch the same
 way, and a budget with no request left sends no fallback. Its entry in
 `transport_retries` has `"retry_of": {"type": "RateLimitError", "status_code":
 429}` and `"reason": "service_tier_fallback"`; a transport retry carries no
-`reason`. The
+`reason`. A 429 that
+the fallback did not resolve (or with no fallback configured) is retried up to 3 times, each a
+reserved dispatch recorded with `"reason": "rate_limit_retry"`; the wait honors a numeric
+`Retry-After` header, otherwise it is 2, 4, then 8 seconds plus up to one second of jitter,
+and never exceeds 60 seconds. A refused retry or the third failed retry surfaces the 429. The
 `strict_json_schema` profile field is accepted for shared-profile compatibility
 (only `false` loads; the producer rejects `true` too; an absent field loads as
 `false`), but the consumer continues to send no `response_format`. Only the final message
