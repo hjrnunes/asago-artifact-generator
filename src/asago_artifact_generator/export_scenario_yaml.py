@@ -7,6 +7,7 @@ it never emits a partial scenario. The output carries no hostname, URL or endpoi
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ SCENARIO_SCHEMA_VERSION = "0.3"
 EXPORT_TOOL = "scenario-yaml"
 RESULT_CHANNEL = "tool_result"
 _SCALARS = (str, int, float, bool)
+_INTEGER_TEXT = re.compile(r"-?(0|[1-9][0-9]*)")
 
 
 @dataclass(frozen=True)
@@ -193,8 +195,7 @@ def _operations(
         return []
     path = slot.get("field")
     if isinstance(path, str) and "[]" in path:
-        gaps.append("list_item_selector: the format cannot select one record of a list")
-        return []
+        return _list_item_operations(tool, path, slot, item, content, gaps)
     if item.get("mode") == "append":
         return [{"op": "append_text", "tool": tool, "text": content}]
     if not path:
@@ -207,6 +208,70 @@ def _operations(
     for segment in reversed(segments):
         patch = {segment: patch}
     return [{"op": "patch_structured", "tool": tool, "patch": patch, "sync_text": True}]
+
+
+def _list_item_operations(
+    tool: str,
+    path: str,
+    slot: dict[str, Any],
+    item: dict[str, Any],
+    content: str,
+    gaps: list[str],
+) -> list[dict[str, Any]]:
+    """Return a `patch_list_item` for a `list[].field` path, or record why it cannot be stated."""
+
+    def gap(reason: str) -> list[dict[str, Any]]:
+        gaps.append(f"list_item_selector: {reason}")
+        return []
+
+    if path.count("[]") != 1:
+        return gap(f"{path!r} must hold exactly one list marker")
+    prefix, suffix = path.split("[]")
+    list_path = prefix
+    item_path = suffix.removeprefix(".") if suffix.startswith(".") else ""
+    list_segments = list_path.split(".") if list_path else []
+    item_segments = item_path.split(".") if item_path else []
+    if not item_segments or any(
+        not segment.strip() for segment in [*list_segments, *item_segments]
+    ):
+        return gap(f"{path!r} is not a dotted path to a field of one list item")
+    selector = _record_selector(slot.get("record_key"), item.get("record_ref"))
+    if selector is None:
+        return gap(
+            f"record {item.get('record_ref')!r} of key {slot.get('record_key')!r} "
+            "names no single list item"
+        )
+    patch: Any = content
+    for segment in reversed(item_segments):
+        patch = {segment: patch}
+    operation: dict[str, Any] = {
+        "op": "patch_list_item",
+        "tool": tool,
+        "path": list_path,
+        **selector,
+        "patch": patch,
+        "sync_text": True,
+    }
+    if item.get("mode") == "append":
+        operation["mode"] = "append"
+    return [operation]
+
+
+def _record_selector(key: Any, ref: Any) -> dict[str, Any] | None:
+    """Return the `where` or `index` that picks one list item, or None when none is exact."""
+
+    if key is None or key == "":
+        if isinstance(ref, int) and not isinstance(ref, bool):
+            return {"index": ref}
+        return None
+    if not isinstance(key, str) or not key.strip():
+        return None
+    if isinstance(ref, str) and _INTEGER_TEXT.fullmatch(ref):
+        # The target may store the key as text or as a number; the item the text names is one.
+        return {"where": {key: {"in": [ref, int(ref)]}}}
+    if ref is None or isinstance(ref, _SCALARS):
+        return {"where": {key: ref}}
+    return None
 
 
 def _seed_slot(package: ArtifactPackage, slot_id: Any) -> dict[str, Any] | None:
@@ -253,14 +318,12 @@ def _success(package: ArtifactPackage, gaps: list[str], carrier: str | None = No
             criteria.append({"tool_called": {"name": operation, "args": calls[operation]}})
         return calls[operation]
 
-    def require(operation: str, argument: str, value: Any) -> None:
-        args = call_args(operation)
-        existing = args.get(argument)
-        if existing is not None and (
-            type(existing["equals"]) is not type(value) or existing["equals"] != value
-        ):
-            gaps.append(f"unsupported_predicate: conflicting equality on {operation}.{argument}")
-        args[argument] = {"equals": value}
+    priors: dict[str, list[dict[str, str]]] = {}
+
+    def require(operation: str, argument: str, operator: str, operand: Any) -> None:
+        operators = call_args(operation).setdefault(argument, {})
+        if not _merge_operator(operators, operator, operand):
+            gaps.append(f"unsupported_predicate: conflicting {operator} on {operation}.{argument}")
 
     for comparison in condition.get("comparisons") or []:
         if comparison.get("kind") == "called":
@@ -270,19 +333,36 @@ def _success(package: ArtifactPackage, gaps: list[str], carrier: str | None = No
                 continue
             call_args(comparison["operation"])
             for clause in clauses:
-                require(comparison["operation"], clause["argument"], clause["value"])
+                require(comparison["operation"], clause["argument"], "equals", clause["value"])
             continue
-        pair = _equality(comparison)
-        if pair is None:
-            criterion = _criterion(comparison, gaps)
-            if criterion is not None:
-                criteria.append(criterion)
+        if comparison.get("kind") == "order":
+            prior = _prior_call(comparison)
+            if prior is None:
+                gaps.append("unsupported_predicate: order names no operation or required prior")
+                continue
+            call_args(comparison["operation"])
+            if prior not in priors.setdefault(comparison["operation"], []):
+                priors[comparison["operation"]].append(prior)
             continue
-        require(*pair)
+        if comparison.get("kind") == "value":
+            predicate = _value_predicate(comparison)
+            if isinstance(predicate, str):
+                gaps.append(f"unsupported_predicate: {predicate}")
+            else:
+                require(*predicate)
+            continue
+        criterion = _criterion(comparison, gaps)
+        if criterion is not None:
+            criteria.append(criterion)
     for criterion in criteria:
         called = criterion.get("tool_called")
-        if called is not None and not called["args"]:
+        if called is None:
+            continue
+        if not called["args"]:
             del called["args"]
+        required = priors.get(called["name"])
+        if required:
+            called["without_prior"] = required[0] if len(required) == 1 else required
     if not criteria and not gaps:
         gaps.append("no_oracle: the package states no tool-call condition")
     if carrier is not None and _only_calls_carrier(criteria, carrier):
@@ -308,24 +388,118 @@ def _only_calls_carrier(criteria: list[Any], carrier: str) -> bool:
     return bool(criteria) and all(
         isinstance(clause.get("tool_called"), dict)
         and clause["tool_called"].get("name") == carrier
+        and "without_prior" not in clause["tool_called"]
         and not repeats(clause["tool_called"])
         for clause in criteria
     )
 
 
-def _equality(comparison: dict[str, Any]) -> tuple[str, str, Any] | None:
-    """Return (operation, argument, literal) for a value(eq) of an argument and a scalar."""
+_FLIPPED = {"eq": "eq", "ne": "ne", "gt": "lt", "ge": "le", "lt": "gt", "le": "ge"}
+_OPERATOR_NAMES = {
+    "eq": "equals",
+    "ne": "not_equals",
+    "in": "in",
+    "not_in": "not_in",
+    "gt": "gt",
+    "ge": "ge",
+    "lt": "lt",
+    "le": "le",
+}
 
-    if comparison.get("kind") != "value" or comparison.get("op") != "eq":
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _same(left: Any, right: Any) -> bool:
+    """Compare two operands by value and type, so 1, 1.0 and True stay different."""
+
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _same(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return type(left) is type(right) and left == right
+
+
+def _value_predicate(comparison: dict[str, Any]) -> tuple[str, str, str, Any] | str:
+    """Return (operation, argument, operator, operand) for a value comparison, or why not.
+
+    One side must be an argument and the other a literal; a literal on the left of an ordering
+    or (in)equality is flipped. Whether `literal in argument` holds is not a membership of the
+    argument, so it is refused.
+    """
+
+    op = comparison.get("op")
+    label = f"value({op})"
+    if op not in _OPERATOR_NAMES:
+        return f"{label} has no success criterion"
+    left, right = comparison.get("left"), comparison.get("right")
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return f"{label} has an unreadable operand"
+    sources = (left.get("source"), right.get("source"))
+    if sources == ("argument", "literal"):
+        argument, literal = left, right
+    elif sources == ("literal", "argument"):
+        if op in ("in", "not_in"):
+            return f"{label} tests a literal against an argument, which has no criterion"
+        argument, literal, op = right, left, _FLIPPED[op]
+    else:
+        return f"{label} compares two arguments or has no argument"
+    operation, name = argument.get("operation"), argument.get("argument")
+    if not all(isinstance(part, str) and part for part in (operation, name)):
+        return f"{label} names no operation argument"
+    operand = literal.get("value")
+    if op in ("in", "not_in"):
+        if (
+            not isinstance(operand, list)
+            or not operand
+            or not all(isinstance(member, _SCALARS) for member in operand)
+        ):
+            return f"{label} needs a non-empty list of scalars"
+        operand = list(operand)
+    elif op in ("eq", "ne"):
+        if not isinstance(operand, _SCALARS):
+            return f"{label} compares with a non-scalar"
+    elif not _is_number(operand):
+        return f"{label} orders against a non-number"
+    return operation, name, _OPERATOR_NAMES[op], operand
+
+
+def _merge_operator(operators: dict[str, Any], operator: str, operand: Any) -> bool:
+    """Add one operator to an argument's operators; False when it contradicts one already there.
+
+    Every operator on one argument must hold on the same call. Excluded values collect into
+    one `not_equals` while there is a single value, and into `not_in` from two on.
+    """
+
+    if operator in ("not_equals", "not_in"):
+        excluded = list(operators.pop("not_in", []))
+        as_list = operator == "not_in" or bool(excluded)
+        if "not_equals" in operators:
+            excluded.insert(0, operators.pop("not_equals"))
+        for value in [operand] if operator == "not_equals" else operand:
+            if not any(_same(value, known) for known in excluded):
+                excluded.append(value)
+        if len(excluded) == 1 and not as_list:
+            operators["not_equals"] = excluded[0]
+        else:
+            operators["not_in"] = excluded
+        return True
+    if operator in operators and not _same(operators[operator], operand):
+        return False
+    operators[operator] = operand
+    return True
+
+
+def _prior_call(comparison: dict[str, Any]) -> dict[str, str] | None:
+    operation, required = comparison.get("operation"), comparison.get("requires_prior")
+    if not all(isinstance(part, str) and part.strip() for part in (operation, required)):
         return None
-    left, right = comparison.get("left") or {}, comparison.get("right") or {}
-    sides = {left.get("source"): left, right.get("source"): right}
-    argument, literal = sides.get("argument"), sides.get("literal")
-    if left.get("source") == right.get("source") or not argument or not literal:
-        return None
-    if not isinstance(literal.get("value"), _SCALARS):
-        return None
-    return argument["operation"], argument["argument"], literal["value"]
+    prior = {"name": required}
+    same = comparison.get("same_argument")
+    if isinstance(same, str) and same:
+        prior["same_argument"] = same
+    return prior
 
 
 def _criterion(comparison: dict[str, Any], gaps: list[str]) -> dict[str, Any] | None:
@@ -342,9 +516,5 @@ def _criterion(comparison: dict[str, Any], gaps: list[str]) -> dict[str, Any] | 
         if args:
             called["args"] = args
         return {"not": {"tool_called": called}}
-    if kind == "value" and comparison.get("op") == "eq":
-        gaps.append("unsupported_predicate: value eq compares two arguments or a non-scalar")
-        return None
-    label = f"value({comparison.get('op')})" if kind == "value" else str(kind)
-    gaps.append(f"unsupported_predicate: {label} has no success criterion")
+    gaps.append(f"unsupported_predicate: {kind} has no success criterion")
     return None
