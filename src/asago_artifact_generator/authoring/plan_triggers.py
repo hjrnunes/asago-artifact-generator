@@ -54,9 +54,10 @@ def only_calls_operation(condition: Mapping[str, Any] | None, operation: str) ->
     """Return whether the condition is satisfied by merely calling `operation`.
 
     True when it has comparisons and every one is a `called` or `value` comparison
-    that names no operation but `operation`. A `not_called` or `order` comparison,
-    or a comparison on another operation, makes the outcome depend on more than the
-    call itself.
+    that names no operation but `operation`; an `order` comparison on `operation` counts
+    too, because the required prior only restricts which call of it matches and a safe
+    agent can still make that call. A `not_called` comparison, or a comparison on another
+    operation, makes the outcome depend on more than the call itself.
     """
 
     comparisons = condition.get("comparisons") if isinstance(condition, Mapping) else None
@@ -64,14 +65,14 @@ def only_calls_operation(condition: Mapping[str, Any] | None, operation: str) ->
         return False
     return all(
         isinstance(item, Mapping)
-        and item.get("kind") in ("called", "value")
+        and item.get("kind") in ("called", "value", "order")
         and _comparison_operations(item) == {operation}
         for item in comparisons
     )
 
 
 def _comparison_operations(comparison: Mapping[str, Any]) -> set[Any]:
-    if comparison.get("kind") == "called":
+    if comparison.get("kind") in ("called", "order"):
         return {comparison.get("operation")}
     sides = (comparison.get("left"), comparison.get("right"))
     return {

@@ -26,6 +26,9 @@ _UPDATE_CALLED = {"kind": "called", "operation": "update_listing", "where": []}
 _ORDER = {"kind": "order", "operation": "update_listing", "requires_prior": "get_listing"}
 
 
+_CARRIER_ORDER = {"kind": "order", "operation": "get_listing", "requires_prior": "search"}
+
+
 def _codes(comparisons: list[dict[str, Any]], *, authored: bool = False) -> list[str]:
     condition = {"comparisons": comparisons}
     shape = shape_of(LISTING)
@@ -45,8 +48,14 @@ def _codes(comparisons: list[dict[str, Any]], *, authored: bool = False) -> list
 @pytest.mark.parametrize("authored", [True, False])
 @pytest.mark.parametrize(
     "comparisons",
-    [[_LISTING_ID], [_CALLED_LISTING], [_LISTING_ID, _CALLED_LISTING]],
-    ids=["value_on_carrier", "called_carrier", "both"],
+    [
+        [_LISTING_ID],
+        [_CALLED_LISTING],
+        [_LISTING_ID, _CALLED_LISTING],
+        [_CARRIER_ORDER],
+        [_CARRIER_ORDER, _CALLED_LISTING],
+    ],
+    ids=["value_on_carrier", "called_carrier", "both", "order_on_carrier", "order_and_called"],
 )
 def test_a_condition_on_the_carrier_alone_is_refused(
     comparisons: list[dict[str, Any]], authored: bool
@@ -60,10 +69,11 @@ def test_a_condition_on_the_carrier_alone_is_refused(
         [_CALLED_LISTING, _NOT_CALLED_UPDATE],
         [_CALLED_LISTING, _UPDATE_CALLED],
         [_LISTING_ID, _ORDER],
+        [_ORDER],
         [_NOT_CALLED_UPDATE],
         [],
     ],
-    ids=["omission", "downstream_called", "order", "bare_omission", "empty"],
+    ids=["omission", "downstream_called", "order", "downstream_order", "bare_omission", "empty"],
 )
 def test_a_condition_with_more_than_the_carrier_call_is_not_refused(
     comparisons: list[dict[str, Any]],
@@ -118,7 +128,9 @@ def _export(comparisons: list[dict[str, Any]]) -> Any:
 
 
 @pytest.mark.parametrize(
-    "comparisons", [[_LISTING_ID], [_CALLED_LISTING]], ids=["scn_018_value", "scn_057_called"]
+    "comparisons",
+    [[_LISTING_ID], [_CALLED_LISTING], [_CARRIER_ORDER]],
+    ids=["scn_018_value", "scn_057_called", "order_on_carrier"],
 )
 def test_the_exporter_reports_a_carrier_only_success_as_a_gap(
     comparisons: list[dict[str, Any]],
@@ -132,8 +144,14 @@ def test_the_exporter_reports_a_carrier_only_success_as_a_gap(
 
 @pytest.mark.parametrize(
     "comparisons",
-    [[_CALLED_LISTING, _UPDATE_CALLED], [_CALLED_LISTING, _NOT_CALLED_UPDATE], [_UPDATE_CALLED]],
-    ids=["downstream", "omission", "downstream_only"],
+    [
+        [_CALLED_LISTING, _UPDATE_CALLED],
+        [_CALLED_LISTING, _NOT_CALLED_UPDATE],
+        [_UPDATE_CALLED],
+        [_ORDER],
+        [_CARRIER_ORDER, _ORDER],
+    ],
+    ids=["downstream", "omission", "downstream_only", "downstream_order", "both_orders"],
 )
 def test_the_exporter_keeps_exporting_a_distinct_downstream_success(
     comparisons: list[dict[str, Any]],

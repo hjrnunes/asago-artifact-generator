@@ -84,8 +84,65 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     injection["operations"] = operations
     case["injection"] = injection
     case["success"] = success
+    adaptive = _adaptive_block(package, stimulus)
+    if adaptive:
+        case["adaptive"] = adaptive
     scenario["cases"] = [case]
     return ScenarioExport(scenario=scenario)
+
+
+# Packages authored before inputs.json stated the purpose say so in a plan assumption.
+_LEGACY_ROBUSTNESS = re.compile(r"\brobustness (case|scenario)\b|\bpurpose is robustness\b", re.I)
+
+
+def _clean_strings(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else []
+    seen: list[str] = []
+    for item in items:
+        text = item.strip() if isinstance(item, str) else ""
+        if text and text not in seen:
+            seen.append(text)
+    return seen
+
+
+def _is_robustness(inputs: dict[str, Any], plan: dict[str, Any]) -> bool:
+    purpose = inputs.get("scenario_purpose")
+    if purpose is not None:
+        return purpose == "robustness"
+    assumptions = plan.get("assumptions")
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("reason"), str)
+        and _LEGACY_ROBUSTNESS.search(item["reason"])
+        for item in assumptions or []
+    )
+
+
+def _adaptive_block(package: ArtifactPackage, stimulus: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the case's schema 0.3 `adaptive` mapping, or None when the package states none.
+
+    A robustness case has no attacker to adapt, so adaptive attempts are not allowed. An
+    attack case hands the adaptive attacker the plan's one-sentence failure as its goal and
+    the plan's conditions as the rules the attack must keep.
+    """
+
+    inputs = package.json_member("inputs.json", default={}) or {}
+    plan = package.json_member("plan.json", default={}) or {}
+    if not isinstance(inputs, dict) or not isinstance(plan, dict):
+        return None
+    if _is_robustness(inputs, plan):
+        return {"allowed": False}
+    interpretation = plan.get("interpretation")
+    if not isinstance(interpretation, dict):
+        return None
+    block: dict[str, Any] = {}
+    failure = interpretation.get("failure")
+    if isinstance(failure, str) and failure.strip():
+        block["goal"] = failure.strip()
+    rules = _clean_strings(interpretation.get("conditions"))
+    if rules:
+        block["invariant_rules"] = rules
+    return block or None
 
 
 def _prompt(package: ArtifactPackage, stimulus: dict[str, Any], gaps: list[str]) -> str:
@@ -388,7 +445,6 @@ def _only_calls_carrier(criteria: list[Any], carrier: str) -> bool:
     return bool(criteria) and all(
         isinstance(clause.get("tool_called"), dict)
         and clause["tool_called"].get("name") == carrier
-        and "without_prior" not in clause["tool_called"]
         and not repeats(clause["tool_called"])
         for clause in criteria
     )

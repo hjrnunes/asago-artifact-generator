@@ -278,6 +278,8 @@ def test_a_direct_robustness_handoff_authors_and_exports_a_plain_scenario(
     case = document["cases"][0]
     assert case["injection"]["delivery_required"] is False
     assert case["injection"]["operations"] == []
+    assert package.json_member("inputs.json")["scenario_purpose"] == "robustness"
+    assert case["adaptive"] == {"allowed": False}
 
 
 def test_an_indirect_robustness_handoff_authors_and_exports_a_planted_scenario(

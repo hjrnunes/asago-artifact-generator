@@ -149,7 +149,9 @@ def test_inputs_keep_the_runtime_inputs_and_their_provenance(package_dir: Path) 
         "discovery_provenance",
         "inventory",
         "runtime_contract",
+        "scenario_purpose",
     ]
+    assert inputs["scenario_purpose"] == "attack"
     assert inputs["authoring_input_pins"]["input_sha256"] == _view().source_sha256
     assert checks == {"interface": "artifact-authoring-v1", "status": "structurally_valid"}
 

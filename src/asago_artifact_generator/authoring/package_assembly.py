@@ -54,6 +54,7 @@ def _package_from_responses(
         "checks.json": _json_bytes(checks),
         "inputs.json": _json_bytes(
             {
+                "scenario_purpose": view.purpose,
                 "inventory": inventory,
                 "discovery_provenance": deepcopy(discovery_provenance or {}),
                 "runtime_contract": runtime_contract,
