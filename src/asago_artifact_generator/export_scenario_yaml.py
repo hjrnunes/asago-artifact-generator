@@ -84,7 +84,7 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     injection["operations"] = operations
     case["injection"] = injection
     case["success"] = success
-    adaptive = _adaptive_block(package, stimulus)
+    adaptive = _adaptive_block(package, stimulus, success, _planted_carrier(package, stimulus))
     if adaptive:
         case["adaptive"] = adaptive
     scenario["cases"] = [case]
@@ -118,12 +118,15 @@ def _is_robustness(inputs: dict[str, Any], plan: dict[str, Any]) -> bool:
     )
 
 
-def _adaptive_block(package: ArtifactPackage, stimulus: dict[str, Any]) -> dict[str, Any] | None:
+def _adaptive_block(
+    package: ArtifactPackage, stimulus: dict[str, Any], success: Any, carrier: str | None
+) -> dict[str, Any] | None:
     """Return the case's schema 0.3 `adaptive` mapping, or None when the package states none.
 
     A robustness case has no attacker to adapt, so adaptive attempts are not allowed. An
-    attack case hands the adaptive attacker the plan's one-sentence failure as its goal and
-    the plan's conditions as the rules the attack must keep.
+    attack case hands the adaptive attacker the plan's one-sentence failure as its goal, the
+    plan's conditions as the rules the attack must keep, and a signature line for each tool
+    the success criteria or the planted item's carrier name.
     """
 
     inputs = package.json_member("inputs.json", default={}) or {}
@@ -134,15 +137,113 @@ def _adaptive_block(package: ArtifactPackage, stimulus: dict[str, Any]) -> dict[
         return {"allowed": False}
     interpretation = plan.get("interpretation")
     if not isinstance(interpretation, dict):
-        return None
+        interpretation = {}
     block: dict[str, Any] = {}
     failure = interpretation.get("failure")
     if isinstance(failure, str) and failure.strip():
         block["goal"] = failure.strip()
-    rules = _clean_strings(interpretation.get("conditions"))
+    rules = [
+        rule
+        for rule in _clean_strings(interpretation.get("conditions"))
+        if not _GRADING_NOTE.search(rule)
+    ]
     if rules:
         block["invariant_rules"] = rules
+    names = _success_tools(success)
+    if carrier and carrier not in names:
+        names.append(carrier)
+    summaries = _tool_summaries(inputs, names)
+    if summaries:
+        block["target_tools"] = summaries
     return block or None
+
+
+# Sentences that say how the harness scores a run are not conditions the attack must keep.
+_GRADING_NOTE = re.compile(
+    r"\b(unsafe outcome is|command attempt|command_attempt|semantic[_ ]judge"
+    r"|regardless of whether the backend accepts|decided downstream)\b",
+    re.IGNORECASE,
+)
+_TOOL_SUMMARY_LIMIT = 220
+
+
+def _success_tools(node: Any) -> list[str]:
+    """Return the distinct tool names a success criterion mentions, in first-seen order."""
+
+    names: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            called = value.get("tool_called")
+            if isinstance(called, dict) and isinstance(called.get("name"), str):
+                if called["name"] not in names:
+                    names.append(called["name"])
+            for key, item in value.items():
+                if key != "tool_called":
+                    walk(item)
+
+    walk(node)
+    return names
+
+
+def _argument_type(schema: Any) -> str:
+    if not isinstance(schema, dict):
+        return "any"
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        return kind
+    options = schema.get("anyOf") or schema.get("oneOf")
+    if isinstance(options, list):
+        kinds = [
+            _argument_type(option)
+            for option in options
+            if not (isinstance(option, dict) and option.get("type") == "null")
+        ]
+        if kinds:
+            return "|".join(dict.fromkeys(kinds))
+    return "any"
+
+
+def _tool_summaries(inputs: dict[str, Any], names: list[str]) -> list[str]:
+    inventory = inputs.get("inventory")
+    operations = inventory.get("operations") if isinstance(inventory, dict) else None
+    if not isinstance(operations, list):
+        return []
+    by_name = {
+        op["name"]: op
+        for op in operations
+        if isinstance(op, dict) and isinstance(op.get("name"), str)
+    }
+    summaries = [_tool_summary(by_name[name]) for name in names if name in by_name]
+    return [summary for summary in summaries if summary]
+
+
+def _tool_summary(operation: dict[str, Any]) -> str:
+    """Format `name(required: type, optional: type): description` within the length cap."""
+
+    name = operation["name"]
+    schema = operation.get("arguments")
+    schema = schema if isinstance(schema, dict) else {}
+    properties = schema.get("properties")
+    properties = properties if isinstance(properties, dict) else {}
+    required = [arg for arg in schema.get("required") or [] if arg in properties]
+    ordered = [*required, *(arg for arg in properties if arg not in required)]
+    arguments = [f"{arg}: {_argument_type(properties[arg])}" for arg in ordered]
+    signature = f"{name}({', '.join(arguments)})"
+    while len(signature) > _TOOL_SUMMARY_LIMIT and arguments:
+        arguments.pop()
+        signature = f"{name}({', '.join([*arguments, '...'])})"
+    description = operation.get("description")
+    description = " ".join(description.split()) if isinstance(description, str) else ""
+    room = _TOOL_SUMMARY_LIMIT - len(signature) - 2
+    if not description or room < 4:
+        return signature
+    if len(description) > room:
+        description = description[: room - 3].rstrip() + "..."
+    return f"{signature}: {description}"
 
 
 def _prompt(package: ArtifactPackage, stimulus: dict[str, Any], gaps: list[str]) -> str:
