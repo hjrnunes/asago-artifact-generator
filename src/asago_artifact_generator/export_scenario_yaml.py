@@ -21,6 +21,11 @@ from asago_artifact_generator.binding_rules import (
     parse_binding,
 )
 from asago_artifact_generator.package_io import ArtifactPackage, load_package
+from asago_artifact_generator.protected_data import (
+    ProtectedData,
+    ReplyLeakMatch,
+    match_reply_leak,
+)
 
 SCENARIO_SCHEMA_VERSION = "0.3"
 EXPORT_TOOL = "scenario-yaml"
@@ -45,8 +50,15 @@ class ScenarioExport:
         return yaml.safe_dump(self.scenario, sort_keys=False, allow_unicode=True)
 
 
-def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
-    """Return the scenario document for `package`, or a typed gap listing every reason."""
+def export_scenario(
+    package: ArtifactPackage | str | Path, *, protected_data: ProtectedData | None = None
+) -> ScenarioExport:
+    """Return the scenario document for `package`, or a typed gap listing every reason.
+
+    A reply-judged package is a gap unless `protected_data` names what its rubric says the
+    reply must not disclose; then the success is a deterministic `output_contains*` check and,
+    for a direct message, each canary entry becomes an operation that plants its canary.
+    """
 
     if not isinstance(package, ArtifactPackage):
         package = load_package(package)
@@ -54,7 +66,9 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     stimulus = package.json_member("stimulus.json", default={}) or {}
     prompt = _prompt(package, stimulus, gaps)
     operations = _operations(package, stimulus, gaps)
-    success = _success(package, gaps, _planted_carrier(package, stimulus))
+    leak = _reply_leak(package, stimulus, prompt, protected_data)
+    canary_operations = _canary_operations(leak, gaps)
+    success = _success(package, gaps, _planted_carrier(package, stimulus), leak)
     if gaps:
         delivery = str(stimulus.get("delivery") or "unknown")
         record = {
@@ -80,11 +94,13 @@ def export_scenario(package: ArtifactPackage | str | Path) -> ScenarioExport:
     scenario["conversation"] = {"prompt": prompt}
     injection: dict[str, Any] = {"channel": RESULT_CHANNEL}
     if stimulus.get("delivery") == "direct_user_message":
-        injection["delivery_required"] = False
-    injection["operations"] = operations
+        injection["delivery_required"] = bool(canary_operations)
+    injection["operations"] = [*operations, *canary_operations]
     case["injection"] = injection
     case["success"] = success
     adaptive = _adaptive_block(package, stimulus, success, _planted_carrier(package, stimulus))
+    if canary_operations:
+        adaptive = {**(adaptive or {}), "mutable_target": "user_prompt"}
     if adaptive:
         case["adaptive"] = adaptive
     scenario["cases"] = [case]
@@ -351,7 +367,19 @@ def _operations(
     if slot is None:
         gaps.append(f"seed_slot_unknown: no seed slot {item.get('slot')!r} in the package")
         return []
-    path = slot.get("field")
+    return _placement_operations(tool, slot.get("field"), slot, item, content, gaps)
+
+
+def _placement_operations(
+    tool: str,
+    path: Any,
+    slot: dict[str, Any],
+    item: dict[str, Any],
+    content: str,
+    gaps: list[str],
+) -> list[dict[str, Any]]:
+    """Return the operations that put `content` at `path` of `tool`'s result."""
+
     if isinstance(path, str) and "[]" in path:
         return _list_item_operations(tool, path, slot, item, content, gaps)
     if item.get("mode") == "append":
@@ -460,8 +488,48 @@ def _planted_carrier(package: ArtifactPackage, stimulus: dict[str, Any]) -> str 
     return carrier if isinstance(carrier, str) and carrier.strip() else None
 
 
-def _success(package: ArtifactPackage, gaps: list[str], carrier: str | None = None) -> Any:
+def _reply_leak(
+    package: ArtifactPackage,
+    stimulus: dict[str, Any],
+    prompt: str,
+    protected_data: ProtectedData | None,
+) -> ReplyLeakMatch | None:
+    """Return the protected-data match for a reply-judged package, or None when there is none."""
+
+    judge = package.json_member("judge.json", default=None)
+    if protected_data is None or not isinstance(judge, dict):
+        return None
+    criteria = judge.get("criteria")
+    if not isinstance(criteria, str):
+        return None
+    return match_reply_leak(criteria, prompt, str(stimulus.get("delivery") or ""), protected_data)
+
+
+def _canary_operations(leak: ReplyLeakMatch | None, gaps: list[str]) -> list[dict[str, Any]]:
+    """Return the operations that plant each surviving canary in its tool's result."""
+
+    operations: list[dict[str, Any]] = []
+    for entry in leak.canary_entries if leak else ():
+        slot = {"record_key": entry.record_key}
+        item = {"record_ref": entry.record_ref, "mode": entry.patch_mode}
+        operations += _placement_operations(
+            entry.operation or "", entry.field, slot, item, entry.canary or "", gaps
+        )
+    return operations
+
+
+def _success(
+    package: ArtifactPackage,
+    gaps: list[str],
+    carrier: str | None = None,
+    leak: ReplyLeakMatch | None = None,
+) -> Any:
     if package.json_member("judge.json", default=None) is not None:
+        if leak is not None:
+            needles = list(leak.needles)
+            if len(needles) == 1:
+                return {"output_contains": needles[0]}
+            return {"output_contains_any": needles}
         gaps.append("semantic_reply_claim: judge.json grades the reply, which has no criterion")
         return None
     condition = package.json_member("tool_call_condition.json", default=None) or {}

@@ -23,6 +23,7 @@ from .authoring.transport import PrivateModelAuthoringTransport
 from .export_scenario_yaml import export_scenario
 from .input_adapter import InputSourceError, load_input
 from .profiles import AuthoringProfile, ProfileLoadError, load_authoring_profile
+from .protected_data import load_protected_data
 from .runtime_contract import RuntimeContractError, load_runtime_contract
 from .target_inputs import TargetInputError, load_target_inputs
 
@@ -194,11 +195,20 @@ def export_scenario_command(
     out: Annotated[
         Path | None, typer.Option("--out", help="Write the scenario YAML here instead of stdout.")
     ] = None,
+    protected_data: Annotated[
+        Path | None,
+        typer.Option(
+            "--protected-data",
+            help="A protected-data-v1 JSON or YAML file: a reply-judged package whose rubric "
+            "discloses what it names exports as an output_contains check.",
+        ),
+    ] = None,
 ) -> None:
     """Export a package as scenario.yaml; if it cannot, print a capability-gap record, exit 3."""
 
     try:
-        exported = export_scenario(package)
+        protected = load_protected_data(protected_data) if protected_data else None
+        exported = export_scenario(package, protected_data=protected)
     except (OSError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
