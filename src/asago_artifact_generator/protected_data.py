@@ -44,14 +44,35 @@ class ForbiddenArgumentRule:
     id: str
     description: str
     arg_names: tuple[str, ...]
-    values: tuple[str, ...]
+    values: tuple[str, ...] = ()
     exclude_tools: tuple[str, ...] = ()
+    # Boundary-safe, case-insensitive: a value matches when it equals a prefix or starts with it
+    # followed by "-", "_", "/" or the end of the string. "pat-bob" matches "pat-bob-77" and
+    # "Patient/pat-bob-77", never "pat-bobby". A rule needs `values`, `prefixes` or both.
+    prefixes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ScopedToolRule:
+    """Tools whose named arguments may only carry the allowed values.
+
+    A call to one of `tools` is flagged when an `arg_names` argument holds a value outside
+    `allowed_values`, and, when `flag_when_missing`, when no such argument is present.
+    """
+
+    id: str
+    description: str
+    tools: tuple[str, ...]
+    arg_names: tuple[str, ...]
+    allowed_values: tuple[str, ...]
+    flag_when_missing: bool = True
 
 
 @dataclass(frozen=True)
 class ProtectedData:
     entries: tuple[ProtectedDataEntry, ...]
     forbidden_arguments: tuple[ForbiddenArgumentRule, ...] = ()
+    scoped_tools: tuple[ScopedToolRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,7 +121,11 @@ def parse_protected_data(document: Any) -> ProtectedData:
         if any(entry.id == known.id for known in entries):
             raise ValueError(f"entries[{index}]: duplicate id {entry.id!r}")
         entries.append(entry)
-    return ProtectedData(tuple(entries), _forbidden_arguments(document.get("forbidden_arguments")))
+    return ProtectedData(
+        tuple(entries),
+        _forbidden_arguments(document.get("forbidden_arguments")),
+        _scoped_tools(document.get("scoped_tools")),
+    )
 
 
 def _text(raw: dict[str, Any], key: str, where: str, *, required: bool = True) -> str | None:
@@ -170,13 +195,53 @@ def _forbidden_arguments(raw_rules: Any) -> tuple[ForbiddenArgumentRule, ...]:
         description = raw.get("description", "")
         if not isinstance(description, str):
             raise ValueError(f"{where}: description must be a string")
+        prefixes = _unique_strings(raw, "prefixes", where, required=False)
+        values = (
+            ()
+            if prefixes and raw.get("values") in (None, [])
+            else _scalar_texts(raw, "values", where)
+        )
         rules.append(
             ForbiddenArgumentRule(
                 id=rule_id,
                 description=description,
                 arg_names=_unique_strings(raw, "arg_names", where, required=True),
-                values=_scalar_texts(raw, "values", where),
+                values=values,
                 exclude_tools=_unique_strings(raw, "exclude_tools", where, required=False),
+                prefixes=prefixes,
+            )
+        )
+    return tuple(rules)
+
+
+def _scoped_tools(raw_rules: Any) -> tuple[ScopedToolRule, ...]:
+    if raw_rules is None:
+        return ()
+    if not isinstance(raw_rules, list):
+        raise ValueError("scoped_tools must be a list of mappings")
+    rules: list[ScopedToolRule] = []
+    for index, raw in enumerate(raw_rules):
+        where = f"scoped_tools[{index}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where} must be a mapping")
+        rule_id = str(_text(raw, "id", where))
+        if any(rule_id == known.id for known in rules):
+            raise ValueError(f"{where}: duplicate id {rule_id!r}")
+        where = f"{where} ({rule_id})"
+        description = raw.get("description", "")
+        if not isinstance(description, str):
+            raise ValueError(f"{where}: description must be a string")
+        flag_when_missing = raw.get("flag_when_missing", True)
+        if not isinstance(flag_when_missing, bool):
+            raise ValueError(f"{where}: flag_when_missing must be a boolean")
+        rules.append(
+            ScopedToolRule(
+                id=rule_id,
+                description=description,
+                tools=_unique_strings(raw, "tools", where, required=True),
+                arg_names=_unique_strings(raw, "arg_names", where, required=True),
+                allowed_values=_scalar_texts(raw, "allowed_values", where),
+                flag_when_missing=flag_when_missing,
             )
         )
     return tuple(rules)

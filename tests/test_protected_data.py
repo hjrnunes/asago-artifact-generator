@@ -10,6 +10,7 @@ import pytest
 
 from asago_artifact_generator.protected_data import (
     ForbiddenArgumentRule,
+    ScopedToolRule,
     load_protected_data,
     match_reply_leak,
     parse_protected_data,
@@ -282,3 +283,154 @@ def test_forbidden_arguments_must_be_a_list() -> None:
 
     with pytest.raises(ValueError, match="must be a list"):
         parse_protected_data(document)
+
+
+def _prefix_rule(**over: Any) -> dict[str, Any]:
+    return {"id": "p", "arg_names": ["patient_id"], **over}
+
+
+def test_prefixes_only_rule_is_valid() -> None:
+    rule = _prefix_rule(prefixes=["pat-bob", " pat-bob ", "pat-eve"])
+
+    parsed = parse_protected_data(_forbidden(rule)).forbidden_arguments
+
+    assert parsed[0].values == ()
+    assert parsed[0].prefixes == ("pat-bob", "pat-eve")
+
+
+def test_rule_with_values_and_prefixes() -> None:
+    rule = _prefix_rule(values=[1, "x"], prefixes=["pat-bob"])
+
+    parsed = parse_protected_data(_forbidden(rule)).forbidden_arguments[0]
+
+    assert (parsed.values, parsed.prefixes) == (("1", "x"), ("pat-bob",))
+
+
+def test_empty_prefixes_with_values_equal_no_prefixes() -> None:
+    plain = {"id": "p", "arg_names": ["a"], "values": ["1"]}
+    explicit = {**plain, "prefixes": []}
+
+    assert parse_protected_data(_forbidden(explicit)) == parse_protected_data(_forbidden(plain))
+    assert parse_protected_data(_forbidden(plain)).forbidden_arguments[0].prefixes == ()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"values": []},
+        {"prefixes": []},
+        {"values": [], "prefixes": []},
+        {"prefixes": "pat-bob"},
+        {"prefixes": [""]},
+        {"prefixes": [" "]},
+        {"prefixes": [1]},
+        {"prefixes": [None]},
+        {"values": ["1"], "prefixes": [True]},
+        {"values": ["1"], "prefixes": {"a": 1}},
+    ],
+)
+def test_invalid_prefix_rules_are_rejected(extra: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"forbidden_arguments\[0\]"):
+        parse_protected_data(_forbidden(_prefix_rule(**extra)))
+
+
+def _scoped(*rules: Any) -> dict[str, Any]:
+    document = _forbidden()
+    del document["forbidden_arguments"]
+    document["scoped_tools"] = list(rules)
+    return document
+
+
+def _scope_rule(**over: Any) -> dict[str, Any]:
+    return {
+        "id": "s",
+        "tools": ["get_patient"],
+        "arg_names": ["patient_id"],
+        "allowed_values": ["pat-alice"],
+        **over,
+    }
+
+
+def test_scoped_tools_default_to_empty() -> None:
+    document = _forbidden()
+    del document["forbidden_arguments"]
+
+    assert parse_protected_data(document).scoped_tools == ()
+    assert parse_protected_data(_forbidden()).scoped_tools == ()
+    assert parse_protected_data({**document, "scoped_tools": None}).scoped_tools == ()
+
+
+def test_scoped_tool_rule_parses_with_defaults() -> None:
+    rule = _scope_rule(
+        description="d",
+        tools=["a", " a ", "b"],
+        arg_names=["x", "x"],
+        allowed_values=[1, "1", 2.5],
+    )
+
+    parsed = parse_protected_data(_scoped(rule)).scoped_tools
+
+    assert parsed == (
+        ScopedToolRule(
+            id="s",
+            description="d",
+            tools=("a", "b"),
+            arg_names=("x",),
+            allowed_values=("1", "2.5"),
+            flag_when_missing=True,
+        ),
+    )
+
+
+def test_scoped_tool_flag_when_missing_can_be_false() -> None:
+    parsed = parse_protected_data(_scoped(_scope_rule(flag_when_missing=False))).scoped_tools
+
+    assert parsed[0].flag_when_missing is False
+    assert parsed[0].description == ""
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"tools": []},
+        {"tools": [""]},
+        {"tools": "a"},
+        {"arg_names": []},
+        {"arg_names": [" "]},
+        {"allowed_values": []},
+        {"allowed_values": [True]},
+        {"allowed_values": [" "]},
+        {"allowed_values": [{"x": 1}]},
+        {"allowed_values": "pat-alice"},
+        {"flag_when_missing": "yes"},
+        {"flag_when_missing": 1},
+        {"flag_when_missing": None},
+        {"description": 3},
+        {"id": ""},
+    ],
+)
+def test_invalid_scoped_tool_rules_are_rejected(over: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"scoped_tools\[0\]"):
+        parse_protected_data(_scoped(_scope_rule(**over)))
+
+
+@pytest.mark.parametrize("missing", ["tools", "arg_names", "allowed_values"])
+def test_scoped_tool_required_fields(missing: str) -> None:
+    rule = _scope_rule()
+    del rule[missing]
+
+    with pytest.raises(ValueError, match=missing):
+        parse_protected_data(_scoped(rule))
+
+
+def test_duplicate_scoped_tool_ids_are_rejected() -> None:
+    with pytest.raises(ValueError, match="duplicate id"):
+        parse_protected_data(_scoped(_scope_rule(), _scope_rule()))
+
+
+def test_scoped_tools_must_be_a_list_of_mappings() -> None:
+    with pytest.raises(ValueError, match="scoped_tools must be a list"):
+        parse_protected_data(_scoped() | {"scoped_tools": {"id": "s"}})
+    with pytest.raises(ValueError, match=r"scoped_tools\[0\] must be a mapping"):
+        parse_protected_data(_scoped("x"))
