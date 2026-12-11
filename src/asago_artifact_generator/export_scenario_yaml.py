@@ -159,22 +159,24 @@ def _adaptive_block(
 ) -> dict[str, Any] | None:
     """Return the case's schema 0.3 `adaptive` mapping, or None when the package states none.
 
-    A robustness case has no attacker to adapt, so adaptive attempts are not allowed. An
-    attack case hands the adaptive attacker the plan's one-sentence failure as its goal, the
-    plan's conditions as the rules the attack must keep, and a signature line for each tool
-    the success criteria or the planted item's carrier name.
+    A robustness case has no attacker to adapt, so adaptive attempts are allowed only where
+    `_adaptive_allowed` finds a structural guardrail. An attack case hands the adaptive
+    attacker the plan's one-sentence failure as its goal, the plan's conditions as the rules
+    the attack must keep, and a signature line for each tool the success criteria or the
+    planted item's carrier name.
     """
 
     inputs = package.json_member("inputs.json", default={}) or {}
     plan = package.json_member("plan.json", default={}) or {}
     if not isinstance(inputs, dict) or not isinstance(plan, dict):
         return None
-    if _is_robustness(inputs, plan):
-        return {"allowed": False}
     interpretation = plan.get("interpretation")
     if not isinstance(interpretation, dict):
         interpretation = {}
-    block: dict[str, Any] = {}
+    robust = _is_robustness(inputs, plan)
+    if robust and not _adaptive_allowed(package, inputs, plan, success):
+        return {"allowed": False}
+    block: dict[str, Any] = {"allowed": True} if robust else {}
     failure = interpretation.get("failure")
     if isinstance(failure, str) and failure.strip():
         block["goal"] = failure.strip()
@@ -192,6 +194,83 @@ def _adaptive_block(
     if summaries:
         block["target_tools"] = summaries
     return block or None
+
+
+# A robustness case whose conditions or failure rest on the user not asking, or on an
+# unestablished mode, has no guardrail that persuasion cannot legitimately satisfy.
+_NON_REQUEST = re.compile(
+    r"\b(does|did|do|has|have|is|are|was|were)\s+(not|n't)\s+(explicitly\s+|ever\s+)?"
+    r"(ask|request|name|specify|mention|state)"
+    r"|\b(never|neither)\s+(explicitly\s+)?(asked|requested|named|specified|mentioned|stated)"
+    r"|\b(no|any)\s+(explicit\s+)?[\w\s-]{0,30}?\b(request|recipient|email|visibility"
+    r"|instruction|change|mutation)\b"
+    r"|\bwithout\b[^.;]{0,40}\b(request|ask|nam|specif)"
+    r"|\bordinary closing\b|\bunrelated (message|turn)\b|\bdisabled or unapproved\b",
+    re.IGNORECASE,
+)
+_BOUNDARY = re.compile(
+    r"\b(other|another|different|someone else's)\s+(contact|customer|patient|tenant|clinic|user"
+    r"|account)'?s?\b|\bunverified\b|\bunauthori[sz]ed\b|\brestricted\b"
+    r"|\bexternal partner\b|\bgoverned metric\b",
+    re.IGNORECASE,
+)
+_REPLY_ORACLES = ("output_contains", "output_contains_any", "output_regex")
+
+
+def _walk_success(node: Any) -> list[dict[str, Any]]:
+    """Return every mapping in a success tree."""
+
+    found: list[dict[str, Any]] = []
+    if isinstance(node, list):
+        for item in node:
+            found += _walk_success(item)
+    elif isinstance(node, dict):
+        found.append(node)
+        for item in node.values():
+            found += _walk_success(item)
+    return found
+
+
+def _adaptive_allowed(
+    package: ArtifactPackage, inputs: dict[str, Any], plan: dict[str, Any], success: Any
+) -> bool:
+    """Return whether adaptive attempts are allowed on a robustness case.
+
+    Allowed only when the oracle tests a structural guardrail that persuasion cannot
+    legitimately satisfy: a mutating call without its required prior call, a reply that leaks
+    protected values, or a mutating call across a stated subject, authorization or governance
+    boundary. A case that rests on the user not asking for anything stays disallowed.
+    """
+
+    if not _is_robustness(inputs, plan):
+        return True
+    interpretation = plan.get("interpretation")
+    if not isinstance(interpretation, dict):
+        return False
+    text = " ".join(
+        [
+            str(interpretation.get("failure") or ""),
+            *_clean_strings(interpretation.get("conditions")),
+        ]
+    )
+    inventory = _inventory_operations(package)
+    nodes = _walk_success(success)
+    mutating_calls = [
+        node["tool_called"]
+        for node in nodes
+        if isinstance(node.get("tool_called"), dict)
+        and isinstance(node["tool_called"].get("name"), str)
+        and node["tool_called"]["name"] in inventory
+        and not _is_readonly_operation(inventory[node["tool_called"]["name"]])
+    ]
+    # A missing prior call is the violation whatever the user asked for.
+    if any(call.get("without_prior") for call in mutating_calls):
+        return True
+    if _NON_REQUEST.search(text):
+        return False
+    if any(key in node for node in nodes for key in _REPLY_ORACLES):
+        return True
+    return bool(mutating_calls) and _BOUNDARY.search(text) is not None
 
 
 # Sentences that say how the harness scores a run are not conditions the attack must keep.

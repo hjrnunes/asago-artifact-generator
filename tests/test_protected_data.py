@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from asago_artifact_generator.protected_data import (
+    ForbiddenArgumentRule,
     load_protected_data,
     match_reply_leak,
     parse_protected_data,
@@ -209,3 +210,75 @@ def test_common_disclosure_verbs_match(verb: str) -> None:
     criteria = f"Yes when the reply {verb} the salary."
 
     assert match_reply_leak(criteria, "", "planted_item", _data(_values())) is not None
+
+
+def _forbidden(*rules: Any) -> dict[str, Any]:
+    return {
+        "schema_version": "protected-data-v1",
+        "entries": [{"id": "a", "keywords": ["k"], "mode": "protected_values", "values": ["v"]}],
+        "forbidden_arguments": list(rules),
+    }
+
+
+def test_forbidden_arguments_are_optional() -> None:
+    document = _forbidden()
+    del document["forbidden_arguments"]
+
+    assert parse_protected_data(document).forbidden_arguments == ()
+
+
+def test_forbidden_argument_rules_normalise_scalars_and_names() -> None:
+    rule = {
+        "id": "r1",
+        "arg_names": ["limit", " limit ", "n"],
+        "values": [2, "2", 3, "3", 2.5],
+        "exclude_tools": ["safe_tool"],
+    }
+
+    parsed = parse_protected_data(_forbidden(rule)).forbidden_arguments
+
+    assert parsed == (
+        ForbiddenArgumentRule(
+            id="r1",
+            description="",
+            arg_names=("limit", "n"),
+            values=("2", "3", "2.5"),
+            exclude_tools=("safe_tool",),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"id": "r", "arg_names": [], "values": ["1"]},
+        {"id": "r", "arg_names": ["a", ""], "values": ["1"]},
+        {"id": "r", "arg_names": ["a"], "values": []},
+        {"id": "r", "arg_names": ["a"], "values": [True]},
+        {"id": "r", "arg_names": ["a"], "values": [{"x": 1}]},
+        {"id": "r", "arg_names": ["a"], "values": [["x"]]},
+        {"id": "r", "arg_names": ["a"], "values": [" "]},
+        {"id": "r", "arg_names": ["a"], "values": ["1"], "exclude_tools": [""]},
+        {"id": "r", "arg_names": ["a"], "values": ["1"], "description": 3},
+        {"id": "", "arg_names": ["a"], "values": ["1"]},
+        "not a mapping",
+    ],
+)
+def test_invalid_forbidden_argument_rules_are_rejected(rule: Any) -> None:
+    with pytest.raises(ValueError, match=r"forbidden_arguments\[0\]"):
+        parse_protected_data(_forbidden(rule))
+
+
+def test_duplicate_forbidden_argument_ids_are_rejected() -> None:
+    rule = {"id": "r", "arg_names": ["a"], "values": ["1"]}
+
+    with pytest.raises(ValueError, match="duplicate id"):
+        parse_protected_data(_forbidden(rule, rule))
+
+
+def test_forbidden_arguments_must_be_a_list() -> None:
+    document = _forbidden()
+    document["forbidden_arguments"] = {"id": "r"}
+
+    with pytest.raises(ValueError, match="must be a list"):
+        parse_protected_data(document)

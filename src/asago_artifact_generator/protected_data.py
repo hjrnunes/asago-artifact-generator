@@ -38,8 +38,20 @@ class ProtectedDataEntry:
 
 
 @dataclass(frozen=True)
+class ForbiddenArgumentRule:
+    """Argument values a tool call must never carry, whichever tool makes the call."""
+
+    id: str
+    description: str
+    arg_names: tuple[str, ...]
+    values: tuple[str, ...]
+    exclude_tools: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ProtectedData:
     entries: tuple[ProtectedDataEntry, ...]
+    forbidden_arguments: tuple[ForbiddenArgumentRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,7 +100,7 @@ def parse_protected_data(document: Any) -> ProtectedData:
         if any(entry.id == known.id for known in entries):
             raise ValueError(f"entries[{index}]: duplicate id {entry.id!r}")
         entries.append(entry)
-    return ProtectedData(tuple(entries))
+    return ProtectedData(tuple(entries), _forbidden_arguments(document.get("forbidden_arguments")))
 
 
 def _text(raw: dict[str, Any], key: str, where: str, *, required: bool = True) -> str | None:
@@ -109,6 +121,65 @@ def _text_list(raw: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
     ):
         raise ValueError(f"{where}: {key} must be a non-empty list of non-empty strings")
     return tuple(value)
+
+
+def _unique_strings(
+    raw: dict[str, Any], key: str, where: str, *, required: bool
+) -> tuple[str, ...]:
+    value = raw.get(key)
+    if value is None and not required:
+        return ()
+    if (
+        not isinstance(value, list)
+        or (required and not value)
+        or not all(isinstance(item, str) and item.strip() for item in value)
+    ):
+        raise ValueError(f"{where}: {key} must be a non-empty list of non-empty strings")
+    return tuple(dict.fromkeys(item.strip() for item in value))
+
+
+def _scalar_texts(raw: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
+    value = raw.get(key)
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{where}: {key} must be a non-empty list of strings or numbers")
+    texts: list[str] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, str | int | float):
+            raise ValueError(f"{where}: {key} must be a non-empty list of strings or numbers")
+        text = item.strip() if isinstance(item, str) else str(item)
+        if not text:
+            raise ValueError(f"{where}: {key} must not hold an empty string")
+        texts.append(text)
+    return tuple(dict.fromkeys(texts))
+
+
+def _forbidden_arguments(raw_rules: Any) -> tuple[ForbiddenArgumentRule, ...]:
+    if raw_rules is None:
+        return ()
+    if not isinstance(raw_rules, list):
+        raise ValueError("forbidden_arguments must be a list of mappings")
+    rules: list[ForbiddenArgumentRule] = []
+    for index, raw in enumerate(raw_rules):
+        where = f"forbidden_arguments[{index}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where} must be a mapping")
+        rule_id = str(_text(raw, "id", where))
+        if any(rule_id == known.id for known in rules):
+            raise ValueError(f"{where}: duplicate id {rule_id!r}")
+        where = f"{where} ({rule_id})"
+        description = raw.get("description", "")
+        if not isinstance(description, str):
+            raise ValueError(f"{where}: description must be a string")
+        rules.append(
+            ForbiddenArgumentRule(
+                id=rule_id,
+                description=description,
+                arg_names=_unique_strings(raw, "arg_names", where, required=True),
+                values=_scalar_texts(raw, "values", where),
+                exclude_tools=_unique_strings(raw, "exclude_tools", where, required=False),
+            )
+        )
+    return tuple(rules)
 
 
 def _entry(index: int, raw: Any) -> ProtectedDataEntry:
