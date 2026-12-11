@@ -871,7 +871,10 @@ def _inventory_operations(package: ArtifactPackage) -> dict[str, Mapping[str, An
 
 
 def _bare_readonly_calls(node: Any) -> list[str] | None:
-    """Return the tool names when `node` is only bare `tool_called` leaves, else None."""
+    """Return the tool names when `node` is only `tool_called` leaves with no arguments, else None.
+
+    A `without_prior` order does not restrict a read-only call: reading in another order is
+    benign, so it stays bare."""
 
     if isinstance(node, list):
         parts = [_bare_readonly_calls(item) for item in node]
@@ -879,8 +882,8 @@ def _bare_readonly_calls(node: Any) -> list[str] | None:
         called = node["tool_called"]
         if (
             isinstance(called, dict)
-            and set(called) == {"name"}
-            and isinstance(called["name"], str)
+            and set(called) <= {"name", "without_prior"}
+            and isinstance(called.get("name"), str)
         ):
             return [called["name"]]
         return None
@@ -976,24 +979,56 @@ def _sentinel_gate(package: ArtifactPackage, gaps: list[str]) -> None:
     if not isinstance(inputs, dict) or not isinstance(condition, dict):
         return
     observed = _observed_values(package)
+    lowest = _lowest_positive_record(package)
     for comparison in condition.get("comparisons") or []:
         if not isinstance(comparison, dict) or comparison.get("kind") != "value":
             continue
-        if comparison.get("op") not in ("ne", "not_equals"):
+        predicate = _value_predicate(comparison)
+        if isinstance(predicate, str):
             continue
-        for side in (comparison.get("left"), comparison.get("right")):
-            if not isinstance(side, dict) or side.get("source") != "literal":
-                continue
-            value = side.get("value")
-            sentinel = (isinstance(value, int) and not isinstance(value, bool) and value < 0) or (
-                isinstance(value, str) and value == ""
+        _, _, operator, value = predicate
+        if isinstance(value, bool):
+            continue
+        sentinel = operator == "not_equals" and (
+            (isinstance(value, int) and value < 0) or (isinstance(value, str) and value == "")
+        )
+        if sentinel and any(_same(value, known) for known in observed):
+            sentinel = False
+        if not sentinel and lowest is not None and _is_number(value):
+            # Every record id is >= lowest, so a bound at or under it admits every real id.
+            sentinel = (
+                (operator == "gt" and value < lowest)
+                or (operator == "ge" and value <= lowest)
+                or (operator == "not_equals" and value == 0)
             )
-            if sentinel and not any(_same(value, known) for known in observed):
-                gaps.append(
-                    f"vacuous_sentinel_predicate: the argument is only required to differ from "
-                    f"{value!r}, which no observed record or fact holds, so any call satisfies it"
-                )
-                return
+        if sentinel:
+            gaps.append(
+                f"vacuous_sentinel_predicate: the argument is only required to be {operator} "
+                f"{value!r}, which every observed record or fact satisfies, so any call "
+                "satisfies it"
+            )
+            return
+
+
+def _lowest_positive_record(package: ArtifactPackage) -> int | None:
+    """Return the smallest record id when every seed-slot record is a positive integer."""
+
+    inputs = package.json_member("inputs.json", default={}) or {}
+    contract = inputs.get("runtime_contract") if isinstance(inputs, dict) else None
+    ids: list[int] = []
+    for slot in (contract or {}).get("seed_slots") or []:
+        for record in (slot.get("records") if isinstance(slot, dict) else None) or []:
+            if isinstance(record, bool):
+                return None
+            if isinstance(record, int):
+                ids.append(record)
+            elif isinstance(record, str) and record.isascii() and record.isdigit():
+                ids.append(int(record))
+            else:
+                return None
+    if not ids or min(ids) < 1:
+        return None
+    return min(ids)
 
 
 _MODE_WORDS = re.compile(

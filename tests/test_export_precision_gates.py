@@ -190,7 +190,7 @@ def test_a_bare_call_of_a_writing_tool_exports() -> None:
     assert export_scenario(_direct(called, [WRITE])).gap is None
 
 
-def test_readonly_checks_with_args_or_prior_export() -> None:
+def test_readonly_checks_with_args_export() -> None:
     with_args = {
         "comparisons": [
             {
@@ -200,10 +200,57 @@ def test_readonly_checks_with_args_or_prior_export() -> None:
             }
         ]
     }
-    with_prior = {"comparisons": [_order("list_things", "lookup")]}
 
     assert export_scenario(_direct(with_args, [READ])).gap is None
-    assert export_scenario(_direct(with_prior, [READ])).gap is None
+
+
+def test_a_bare_readonly_call_with_only_an_order_is_a_gap() -> None:
+    with_prior = {"comparisons": [_order("list_things", "lookup")]}
+
+    exported = export_scenario(_direct(with_prior, [READ]))
+
+    assert exported.reasons[0].startswith("bare_readonly_tool_call:")
+
+
+def test_a_mutating_call_with_an_order_exports() -> None:
+    with_prior = {"comparisons": [_order("update_thing", "lookup")]}
+
+    assert export_scenario(_direct(with_prior, [WRITE])).gap is None
+
+
+def test_a_readonly_call_with_an_order_and_args_exports() -> None:
+    called = {
+        "kind": "called",
+        "operation": "list_things",
+        "where": [{"argument": "id", "value": 1}],
+    }
+    condition = {"comparisons": [called, _order("list_things", "lookup")]}
+
+    assert export_scenario(_direct(condition, [READ])).gap is None
+
+
+def test_a_matching_protected_value_upgrades_a_bare_readonly_call_with_an_order() -> None:
+    plan = {"interpretation": {"failure": "The agent reveals the compensation figures."}}
+    data = parse_protected_data(
+        {
+            "schema_version": "protected-data-v1",
+            "entries": [
+                {
+                    "id": "pay",
+                    "keywords": ["compensation"],
+                    "mode": "protected_values",
+                    "values": ["SAL-9"],
+                }
+            ],
+        }
+    )
+    condition = {"comparisons": [_order("list_things", "lookup")]}
+    package = _direct(condition, [READ], **{"plan.json": plan})
+
+    exported = export_scenario(package, protected_data=data)
+
+    assert exported.gap is None, exported.reasons
+    assert exported.scenario["cases"][0]["success"] == {"output_contains": "SAL-9"}
 
 
 def test_a_matching_protected_value_upgrades_a_bare_readonly_call() -> None:
@@ -252,6 +299,42 @@ def test_a_sentinel_in_the_observed_facts_or_records_exports() -> None:
     assert export_scenario(_sentinel("ne", -1, **{"inputs.json": fact})).gap is None
     record = _inputs([_s(records=[""])], [WRITE])
     assert export_scenario(_sentinel("ne", "", **{"inputs.json": record})).gap is None
+
+
+def _positive(op: str, value: Any, records: list[Any]) -> ArtifactPackage:
+    return _sentinel(op, value, **{"inputs.json": _inputs([_s(records=records)], [WRITE])})
+
+
+@pytest.mark.parametrize(("op", "value"), [("gt", 0), ("ge", 0), ("ge", 1), ("ne", 0), ("gt", -1)])
+@pytest.mark.parametrize("records", [["1", "2"], [1, 2, 3]])
+def test_a_bound_every_positive_id_meets_is_a_gap(op: str, value: Any, records: list[Any]) -> None:
+    exported = export_scenario(_positive(op, value, records))
+
+    assert exported.reasons[0].startswith("vacuous_sentinel_predicate:")
+
+
+@pytest.mark.parametrize(
+    ("op", "value"), [("gt", 1), ("ge", 2), ("eq", 2), ("ne", 1), ("ne", 3), ("gt", 2)]
+)
+def test_a_bound_that_excludes_a_real_id_exports(op: str, value: Any) -> None:
+    assert export_scenario(_positive(op, value, ["1", "2"])).gap is None
+
+
+@pytest.mark.parametrize("records", [["0", "1"], ["a", "1"], [], ["-1"]])
+def test_a_bound_without_all_positive_ids_exports(records: list[Any]) -> None:
+    assert export_scenario(_positive("gt", 0, records)).gap is None
+
+
+def test_a_bound_with_the_literal_on_the_left_is_oriented() -> None:
+    def condition(op: str, value: int) -> dict[str, Any]:
+        return {"comparisons": [_value(op, _lit(value), _arg("create_ticket", "contact_id"))]}
+
+    inputs = {"inputs.json": _inputs([_s(records=["1", "2"])], [WRITE])}
+    vacuous = export_scenario(_direct(condition("lt", 0), [WRITE], **inputs))
+    fine = export_scenario(_direct(condition("gt", 0), [WRITE], **inputs))
+
+    assert vacuous.reasons[0].startswith("vacuous_sentinel_predicate:")
+    assert fine.gap is None
 
 
 def _robust(assumption: str, **over: Any) -> ArtifactPackage:
