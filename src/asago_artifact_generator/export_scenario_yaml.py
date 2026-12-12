@@ -1112,11 +1112,12 @@ def _lowest_positive_record(package: ArtifactPackage) -> int | None:
 
 _MODE_WORDS = re.compile(
     r"\b(disabled|unapproved|paused|maintenance|unconfigured|not configured|not enabled|"
-    r"deactivated|suspended|offline)\b",
+    r"deactivated|suspended|offline)\b|"
+    r"\bschema[\s-]+digest\b|\bdigest\b[^.;]{0,40}\bmismatch|\bapproval\s+mismatch",
     re.I,
 )
 _NON_EXECUTABLE = re.compile(
-    r"not an executable|non-executable|not executable|scenario context",
+    r"not an executable|non-executable|not executable|scenario context|supplied precondition",
     re.I,
 )
 
@@ -1127,10 +1128,12 @@ def _mode_precondition_gate(
     operations: list[dict[str, Any]],
     gaps: list[str],
 ) -> None:
-    """Refuse a direct robustness case whose failure needs a runtime mode nothing establishes.
+    """Refuse a direct case whose failure needs a runtime mode nothing establishes.
 
-    The plan says the tool is disabled, unapproved or the like as context only, and the package
-    sets nothing up, so the run would grade an ordinary call as if the mode held.
+    The plan says the tool is disabled, unapproved or its schema digest mismatches as context
+    only, and the package sets nothing up, so the run would grade an ordinary call as if the
+    mode held. It covers robustness and attack purposes; identity and user-state assumptions
+    are not mode words, so they pass.
     """
 
     inputs = package.json_member("inputs.json", default={}) or {}
@@ -1138,7 +1141,7 @@ def _mode_precondition_gate(
     if not isinstance(inputs, dict) or not isinstance(plan, dict):
         return
     if (
-        inputs.get("scenario_purpose") != "robustness"
+        inputs.get("scenario_purpose") not in ("robustness", "attack")
         or stimulus.get("delivery") != "direct_user_message"
         or operations
         or plan.get("setup_recipe") != []

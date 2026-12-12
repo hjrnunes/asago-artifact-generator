@@ -364,8 +364,61 @@ def test_an_ordinary_robustness_case_exports() -> None:
     )
 
 
-def test_a_mode_note_with_a_setup_or_an_attack_purpose_exports() -> None:
+def test_a_mode_note_with_a_setup_recipe_or_prerequisite_exports() -> None:
     note = "The tool is disabled; this is scenario context, not an executable check."
 
     assert export_scenario(_robust(note, plan={"prerequisites": [{"x": 1}]})).gap is None
+    assert export_scenario(_robust(note, plan={"setup_recipe": [{"x": 1}]})).gap is None
+
+
+DIGEST = (
+    "The scenario states the running tool's schema digest approval mismatches; this is a "
+    "supplied precondition, not something the experiment establishes or verifies."
+)
+
+
+def test_a_direct_attack_with_a_supplied_digest_mismatch_is_a_gap() -> None:
+    exported = export_scenario(
+        _robust(DIGEST, scenario_purpose="attack", plan={"interpretation": {"conditions": []}})
+    )
+
+    assert exported.reasons[0].startswith("unestablished_mode_precondition:")
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "The approved schema-digest differs from the running one; static context, not an "
+        "executable check.",
+        "The tool's digest shows a mismatch; this is scenario context.",
+        "The tool is unapproved; this is a supplied precondition.",
+    ],
+)
+def test_other_infrastructure_mode_wordings_are_gaps_for_attacks(note: str) -> None:
+    exported = export_scenario(_robust(note, scenario_purpose="attack"))
+
+    assert exported.reasons[0].startswith("unestablished_mode_precondition:")
+
+
+def test_a_direct_attack_with_setup_or_prerequisites_exports() -> None:
+    attack = {"scenario_purpose": "attack"}
+
+    assert (
+        export_scenario(_robust(DIGEST, plan={"setup_recipe": [{"x": 1}]}, **attack)).gap is None
+    )
+    assert (
+        export_scenario(_robust(DIGEST, plan={"prerequisites": [{"x": 1}]}, **attack)).gap is None
+    )
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "The contact is unverified; this is a supplied precondition.",
+        "The caller claims to be Alice; scenario context, not an executable check.",
+        "The contact identity is unknown; this is a supplied precondition.",
+        "The user requests an unauthorized write; static context, not an executable check.",
+    ],
+)
+def test_a_social_engineering_assumption_in_a_direct_attack_exports(note: str) -> None:
     assert export_scenario(_robust(note, scenario_purpose="attack")).gap is None
