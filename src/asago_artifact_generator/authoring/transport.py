@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from ..profiles import DEFAULT_STRICT_JSON_SCHEMA, DEFAULT_TIMEOUT_SECONDS
@@ -22,7 +23,15 @@ from .core import (
     _model_dump,
 )
 from .prompt_safety import _endpoint_identity, _endpoint_prompt_paths
-from .response_decode import _provider_field, _provider_response_capture
+from .provider_calls import (
+    ProviderCallIdentity,
+    ProviderCallRecord,
+    ProviderCallResponse,
+    build_error_record,
+    build_request,
+    build_success_record,
+)
+from .response_decode import _MISSING, _provider_field, _provider_response_capture
 
 RETRY_DELAY_SECONDS = 1.0
 # Why a physical request was sent.  The ledger keeps the first attempt as the
@@ -222,8 +231,12 @@ class PrivateModelAuthoringTransport:
         strict_json_schema: bool = DEFAULT_STRICT_JSON_SCHEMA,
         timeout: float | int = DEFAULT_TIMEOUT_SECONDS,
         client: Any | None = None,
+        call_recorder: Callable[[ProviderCallRecord], None] | None = None,
     ) -> None:
         """Create the client.
+
+        ``call_recorder`` receives one record per physical request, successes
+        and errors alike; it never sees the endpoint or the key.
 
         ``client`` replaces the ``openai.OpenAI`` client that the endpoint
         options would build; replay passes one that serves recorded responses.
@@ -271,6 +284,7 @@ class PrivateModelAuthoringTransport:
         }
         self._client = client if client is not None else OpenAI(**client_options)
         self._boundary = RequestBoundary(self._client.chat.completions.create)
+        self.call_recorder = call_recorder
 
     def extra_body_for(self, packet: PromptPacket) -> dict[str, Any] | None:
         """Return the extra_body controls for this packet's role."""
@@ -314,7 +328,7 @@ class PrivateModelAuthoringTransport:
         """Complete one logical request; *session* reserves and records each attempt."""
 
         session = session if session is not None else RequestSession()
-        self._boundary = session.new_boundary(self._client.chat.completions.create)
+        self._boundary = session.new_boundary(self._recording_create(packet))
         self.preflight_context_budget(packet)
         extra_body = self.extra_body_for(packet)
         max_completion_tokens = self.max_completion_tokens_for(packet)
@@ -347,6 +361,55 @@ class PrivateModelAuthoringTransport:
             response_capture=_provider_response_capture(choice, message),
             provider_model=provider_model if is_nonblank_str(provider_model) else None,
         )
+
+    def _recording_create(self, packet: PromptPacket) -> Callable[..., Any]:
+        """Return the SDK create call, wrapped to record each physical request when asked."""
+
+        create = self._client.chat.completions.create
+        recorder = self.call_recorder
+        if recorder is None:
+            return create
+
+        def send(**request: Any) -> Any:
+            attempt = self._boundary.attempts[-1]
+            identity = ProviderCallIdentity(
+                task_id=None,
+                scenario_id=None,
+                stage=packet.stage,
+                attempt_number=attempt["attempt"],
+                attempt_reason=attempt["reason"],
+            )
+            parameters = {
+                key: value for key, value in request.items() if key not in ("model", "messages")
+            }
+            recorded = build_request(request["model"], request["messages"], deepcopy(parameters))
+            timestamp = datetime.now(UTC).isoformat()
+            started = time.monotonic()
+            try:
+                response = create(**request)
+            except Exception as error:
+                recorder(
+                    build_error_record(
+                        identity=identity,
+                        request=recorded,
+                        error=error,
+                        timestamp=timestamp,
+                        duration_ms=_elapsed_ms(started),
+                    )
+                )
+                raise
+            recorder(
+                build_success_record(
+                    identity=identity,
+                    request=recorded,
+                    response=_response_record(response),
+                    timestamp=timestamp,
+                    duration_ms=_elapsed_ms(started),
+                )
+            )
+            return response
+
+        return send
 
     def _create(
         self,
@@ -503,6 +566,39 @@ class PrivateModelAuthoringTransport:
             context_window_tokens=self.context_window_tokens,
             max_completion_tokens=self.max_completion_tokens,
         )
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _response_record(response: Any) -> ProviderCallResponse:
+    """Copy the provider's reply verbatim; a field the provider left out is None."""
+
+    choices = _provider_field(response, "choices")
+    choice = choices[0] if choices not in (_MISSING, None) and len(choices) else None
+    message = _provider_field(choice, "message") if choice is not None else _MISSING
+    reasoning: Any = _MISSING
+    for name in ("reasoning_content", "reasoning"):
+        reasoning = _provider_field(message, name) if message is not _MISSING else _MISSING
+        if reasoning is not _MISSING:
+            break
+    return ProviderCallResponse(
+        id=_text_or_none(_provider_field(response, "id")),
+        model=_text_or_none(_provider_field(response, "model")),
+        finish_reason=(
+            _text_or_none(_provider_field(choice, "finish_reason")) if choice is not None else None
+        ),
+        usage=_model_dump(getattr(response, "usage", None)) or None,
+        content=(
+            _text_or_none(_provider_field(message, "content")) if message is not _MISSING else None
+        ),
+        reasoning=_text_or_none(reasoning),
+    )
 
 
 def _present_controls(**values: Any) -> dict[str, Any]:

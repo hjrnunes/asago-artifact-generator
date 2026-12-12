@@ -19,6 +19,7 @@ from .authoring.core import (
 )
 from .authoring.orchestrator import AuthoringOrchestrator
 from .authoring.policy import AuthoringPolicy, AuthoringResult
+from .authoring.provider_calls import ProviderCallLog, provider_calls_path
 from .authoring.transport import PrivateModelAuthoringTransport
 from .export_scenario_yaml import export_scenario
 from .input_adapter import InputSourceError, load_input
@@ -179,6 +180,12 @@ def generate(
         review_fill_context=True,
     )
     package_dir = output_dir / stable_task_id
+    if hasattr(transport, "call_recorder"):
+        call_log = ProviderCallLog(
+            provider_calls_path(package_dir), task_id=stable_task_id, scenario_id=view.scenario_id
+        )
+        call_log.truncate()
+        transport.call_recorder = call_log
     result = AuthoringOrchestrator(
         transport=transport,
         package_dir=package_dir,

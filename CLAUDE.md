@@ -120,7 +120,11 @@ the group the module skips and names what it needs.
   gate replays both from a recording. A review response that fails its checks
   (one stopped at the token limit included) is not a transport retry: the
   review stage asks again as a new dispatch, bounded by the stage's
-  review-retry allowance (`allowance: "review_retry"`).
+  review-retry allowance (`allowance: "review_retry"`). With a `call_recorder`, the
+  transport also appends every physical request, errors included, to
+  `<output_dir>/<task_id>.provider-calls.jsonl` (`provider-call-record-v1`, in
+  `authoring/provider_calls.py`): verbatim messages, parameters, content, reasoning,
+  usage and finish reason, never the key, endpoint or headers. `generate` restarts the file.
 - Reuse intact accepted plans or artifacts when authorized. Verify their exact
   hashes and provenance; do not regenerate them merely because a later stage
   failed. A new task name does not reset historical spend.
