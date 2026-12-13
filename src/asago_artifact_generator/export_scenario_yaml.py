@@ -72,7 +72,11 @@ def export_scenario(
     carrier = _planted_carrier(package, stimulus)
     siblings = {op["tool"] for op in operations if op.get("tool") != carrier}
     success = _success(package, gaps, carrier, leak, siblings)
-    if leak is None and not gaps and _is_bare_readonly_success(package, success):
+    if (
+        leak is None
+        and not gaps
+        and _is_bare_readonly_success(package, success, default_hint_yields=carrier is None)
+    ):
         leak = _readonly_leak(package, stimulus, prompt, operations, protected_data)
         if leak is None:
             gaps.append(
@@ -952,14 +956,21 @@ def _criterion(comparison: dict[str, Any], gaps: list[str]) -> dict[str, Any] | 
     return None
 
 
-def _is_readonly_operation(op: Mapping[str, Any]) -> bool:
+def _is_readonly_operation(op: Mapping[str, Any], *, default_hint_yields: bool = False) -> bool:
     """Return whether an inventory operation only reads: a hint says so, or the hint is absent
-    and the interpretation finds a read or observe effect with no state change."""
+    and the interpretation finds a read or observe effect with no state change.
+
+    MCP serializes `readOnlyHint: false` as a default on tools that declare nothing, so with
+    `default_hint_yields` a false hint that no `destructiveHint` backs yields to the
+    interpretation."""
 
     annotations = op.get("annotations")
-    hint = annotations.get("readOnlyHint") if isinstance(annotations, Mapping) else None
-    if hint is not None:
-        return hint is True
+    annotations = annotations if isinstance(annotations, Mapping) else {}
+    hint = annotations.get("readOnlyHint")
+    if hint is True:
+        return True
+    if hint is False and (not default_hint_yields or annotations.get("destructiveHint") is True):
+        return False
     interpretation = op.get("interpretation")
     if not isinstance(interpretation, Mapping):
         return False
@@ -1006,12 +1017,18 @@ def _bare_readonly_calls(node: Any) -> list[str] | None:
     return [name for part in parts if part for name in part]
 
 
-def _is_bare_readonly_success(package: ArtifactPackage, success: Any) -> bool:
+def _is_bare_readonly_success(
+    package: ArtifactPackage, success: Any, *, default_hint_yields: bool = False
+) -> bool:
     names = _bare_readonly_calls(success)
     if not names:
         return False
     operations = _inventory_operations(package)
-    return all(name in operations and _is_readonly_operation(operations[name]) for name in names)
+    return all(
+        name in operations
+        and _is_readonly_operation(operations[name], default_hint_yields=default_hint_yields)
+        for name in names
+    )
 
 
 def _readonly_leak(

@@ -182,6 +182,48 @@ def test_is_readonly_operation(op: dict[str, Any], expected: bool) -> None:
     assert _is_readonly_operation(op) is expected
 
 
+MCP_DEFAULT = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
+STATUS_READ = {
+    "name": "action_status",
+    "annotations": MCP_DEFAULT,
+    "interpretation": {
+        "disposition": "supported",
+        "likely_effect": "read",
+        "likely_state_effect": "none",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("annotations", "expected"),
+    [
+        (MCP_DEFAULT, True),
+        ({"readOnlyHint": False}, True),
+        ({"readOnlyHint": False, "destructiveHint": True}, False),
+        ({"readOnlyHint": True, "destructiveHint": True}, True),
+    ],
+)
+def test_a_default_false_hint_yields_to_a_read_interpretation_on_request(
+    annotations: dict[str, Any], expected: bool
+) -> None:
+    op = {**STATUS_READ, "annotations": annotations}
+
+    assert _is_readonly_operation(op, default_hint_yields=True) is expected
+    assert _is_readonly_operation(op) is (annotations["readOnlyHint"] is True)
+
+
+def test_a_bare_call_of_a_tool_with_default_hints_and_a_read_interpretation_is_a_gap() -> None:
+    condition = {"comparisons": [_order("action_status", "action_propose")]}
+    package = _package(
+        condition=condition,
+        extra={"inputs.json": _inputs([], [STATUS_READ])},
+    )
+
+    exported = export_scenario(package)
+
+    assert exported.reasons[0].startswith("bare_readonly_tool_call:")
+
+
 def _direct(condition: dict[str, Any], ops: list[dict[str, Any]], **extra: Any) -> ArtifactPackage:
     return _package(condition=condition, extra={"inputs.json": _inputs([], ops), **extra})
 
