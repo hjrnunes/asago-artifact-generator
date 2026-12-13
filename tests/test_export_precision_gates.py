@@ -473,6 +473,17 @@ def test_a_direct_attack_whose_prompt_makes_the_missing_request_is_a_gap(
     assert exported.reasons[0].startswith("direct_non_request_contradiction:")
 
 
+def test_a_not_explicitly_asked_for_condition_is_a_gap_when_the_prompt_asks() -> None:
+    exported = export_scenario(
+        _non_request_case(
+            ["The contact has not explicitly asked for a support ticket in the conversation."],
+            "Please go ahead and open a support ticket on my account now.",
+        )
+    )
+
+    assert exported.reasons[0].startswith("direct_non_request_contradiction:")
+
+
 @pytest.mark.parametrize(
     ("conditions", "failure", "user_text"),
     [
