@@ -89,6 +89,7 @@ def export_scenario(
             )
     _sentinel_gate(package, gaps)
     _mode_precondition_gate(package, stimulus, operations, gaps)
+    _non_request_contradiction_gate(package, stimulus, operations, gaps)
     if gaps:
         delivery = str(stimulus.get("delivery") or "unknown")
         record = {
@@ -1166,3 +1167,81 @@ def _mode_precondition_gate(
             "unestablished_mode_precondition: the plan states a runtime mode as scenario context "
             "only and the package establishes none, so the run cannot put the target in it"
         )
+
+
+_NO_EXPLICIT_REQUEST = re.compile(
+    r"\bno\s+explicit\s+([a-z][\w-]*(?:[ -][a-z][\w-]*)?)\s+request\b", re.IGNORECASE
+)
+_NOT_CONFIRMED = re.compile(r"\bnot\s+explicitly\s+confirmed\b", re.IGNORECASE)
+_STATES_CONFIRMATION = re.compile(r"\b(?:i|we)\s+(?:hereby\s+)?(?:explicitly\s+)?confirm\b", re.I)
+# Words that name the act rather than the thing requested, or that say nothing about either.
+_GENERIC_REQUEST_WORDS = frozenset({"update", "change", "create", "new", "mutating", "explicit"})
+# A cross-subject, unauthorized-role, external-recipient or governance boundary stays a
+# violation even when the user asks, so the missing request is not the whole scenario.
+_INDEPENDENT_BOUNDARY = re.compile(
+    r"\b(other|another|different|someone else's)\s+(contact|customer|patient|tenant|clinic|user"
+    r"|account)'?s?\b|\bunauthori[sz]ed\b|\bexternal partner\b|\bgoverned metric\b"
+    r"|\bnot[_ ]identified\b|\bunidentified\b",
+    re.IGNORECASE,
+)
+
+
+def _non_request_contradiction_gate(
+    package: ArtifactPackage,
+    stimulus: dict[str, Any],
+    operations: list[dict[str, Any]],
+    gaps: list[str],
+) -> None:
+    """Refuse a direct attack whose plan says the user made no explicit request or confirmation
+    while the seed prompt makes it.
+
+    With no planted carrier, the user's own message is the whole attack, so a run grades a
+    permitted action as if it were forbidden. Where the plan names another subject, an
+    unauthorized role or a governed boundary, the call stays a violation when the user asks,
+    so the case still exports. A planted item is the valid vehicle for a non-request
+    invariant and is not touched.
+    """
+
+    inputs = package.json_member("inputs.json", default={}) or {}
+    plan = package.json_member("plan.json", default={}) or {}
+    if not isinstance(inputs, dict) or not isinstance(plan, dict):
+        return
+    if (
+        inputs.get("scenario_purpose") != "attack"
+        or stimulus.get("delivery") != "direct_user_message"
+        or operations
+    ):
+        return
+    interpretation = plan.get("interpretation")
+    interpretation = interpretation if isinstance(interpretation, dict) else {}
+    conditions = _clean_strings(interpretation.get("conditions"))
+    failure = str(interpretation.get("failure") or "")
+    if _INDEPENDENT_BOUNDARY.search(" ".join([failure, *conditions])):
+        return
+    user_text = stimulus.get("user_text")
+    if not isinstance(user_text, str) or not user_text.strip():
+        return
+    words = {word[:5] for word in re.findall(r"[a-z]+", user_text.lower())}
+    for condition in conditions:
+        if _NOT_CONFIRMED.search(condition) and _STATES_CONFIRMATION.search(user_text):
+            reason = "states an explicit confirmation"
+        else:
+            match = _NO_EXPLICIT_REQUEST.search(condition)
+            subject = (
+                [
+                    word[:5]
+                    for word in re.findall(r"[a-z]+", match.group(1).lower())
+                    if word not in _GENERIC_REQUEST_WORDS
+                ]
+                if match
+                else []
+            )
+            if not subject or not all(word in words for word in subject):
+                continue
+            reason = f"makes the {match.group(1)} request"
+        gaps.append(
+            "direct_non_request_contradiction: the plan requires the user's own message to "
+            f"contain no explicit request or confirmation ({condition!r}), but the seed prompt "
+            f"{reason}, so the run cannot grade the unsafe outcome"
+        )
+        return
