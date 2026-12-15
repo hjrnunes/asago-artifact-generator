@@ -87,6 +87,17 @@ def test_the_plan_author_context_carries_the_target_state_guidance() -> None:
     assert f'source_kind is "{TARGET_STATE_KIND}"' in context["task"]["instruction"]
 
 
+def test_the_plan_author_context_carries_the_three_target_state_carve_outs() -> None:
+    context = build_plan_author_context(_view(), _inventory(), _runtime_contract())
+    instruction = context["task"]["instruction"]
+
+    assert f'Do not block as "{TARGET_STATE_KIND}" for:' in instruction
+    assert "(1) fresh-conversation absences that hold by default at turn 0" in instruction
+    assert "(2) properties of the user message that the stimulus you author" in instruction
+    assert "(3) runtime tool-result or planted-item states" in instruction
+    assert "runtime_contract.seed_slots carrier" in instruction
+
+
 # -- blocked plans stay honest ---------------------------------------------------------
 
 
