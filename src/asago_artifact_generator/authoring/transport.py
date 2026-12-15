@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 import time
 from collections.abc import Callable
@@ -42,6 +44,20 @@ TRANSPORT_RETRY = "transport_retry"
 SERVICE_TIER_FALLBACK_REASON = "service_tier_fallback"
 RATE_LIMIT_RETRY = "rate_limit_retry"
 RATE_LIMIT_MAX_RETRIES = 3
+# The recovery request that follows an HTTP 400 naming a parameter or schema mode the
+# endpoint rejects (see ``PrivateModelAuthoringTransport._adapt_to_rejection``).
+COMPAT_RETRY = "compat_retry"
+# Request parameters an endpoint may refuse; a 400 that names one strips it for the rest
+# of the client's life.  vLLM-style servers accept both; OpenAI-family chat endpoints
+# refuse ``chat_template_kwargs``, the vLLM sampling extras and, for reasoning models, a
+# non-default ``temperature`` or ``top_p``.
+STRIPPABLE_PARAMETERS = (
+    "chat_template_kwargs",
+    "temperature",
+    "top_p",
+    "top_k",
+    "repetition_penalty",
+)
 RATE_LIMIT_BASE_DELAY_SECONDS = 2.0
 RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
 _sleep = time.sleep
@@ -268,6 +284,10 @@ class PrivateModelAuthoringTransport:
         self.strict_json_schema = strict_json_schema
         self.timeout = timeout
         self.last_controls: dict[str, Any] | None = None
+        # Parameters an endpoint refused with a 400, and the hashes of JSON schemas it
+        # refused in strict mode; both are learned once per client and never reset.
+        self.stripped_parameters: set[str] = set()
+        self.non_strict_schemas: set[str] = set()
         self.extra_body = deepcopy(extra_body) if extra_body is not None else None
         self.review_extra_body = (
             deepcopy(review_extra_body) if review_extra_body is not None else None
@@ -339,10 +359,12 @@ class PrivateModelAuthoringTransport:
                 {"role": "user", "content": packet.user},
             ],
         }
-        if self.sampling_controls:
+        if self.sampling_controls and "temperature" not in self.stripped_parameters:
             request["temperature"] = self.temperature
         if extra_body is not None:
             request["extra_body"] = deepcopy(extra_body)
+        self._apply_learned_compat(request)
+        extra_body = request.get("extra_body")
         if max_completion_tokens is not None:
             request["max_completion_tokens"] = max_completion_tokens
         if self.reasoning_effort is not None:
@@ -494,10 +516,88 @@ class PrivateModelAuthoringTransport:
         try:
             return self._boundary.dispatch(request, reason, retry_of, delay)
         except Exception as error:
+            rejection = self._adapt_to_rejection(request, error)
+            if rejection is not None:
+                return self._send(request, COMPAT_RETRY, rejection)
             failure = retryable_failure(error)
             if failure is None:
                 raise
             return self._retry(request, failure, error)
+
+    def _apply_learned_compat(self, request: dict[str, Any]) -> None:
+        """Drop what this client already learned the endpoint refuses."""
+
+        self._strip_parameters(request, self.stripped_parameters)
+        for holder in _response_format_holders(request):
+            schema = holder["response_format"]["json_schema"]
+            if _schema_hash(schema) in self.non_strict_schemas:
+                schema["strict"] = False
+
+    @staticmethod
+    def _strip_parameters(request: dict[str, Any], names: set[str]) -> None:
+        for name in names:
+            request.pop(name, None)
+            body = request.get("extra_body")
+            if isinstance(body, dict):
+                body.pop(name, None)
+                if not body:
+                    request.pop("extra_body")
+
+    def _adapt_to_rejection(
+        self, request: dict[str, Any], error: Exception
+    ) -> dict[str, Any] | None:
+        """Change *request* for an HTTP 400 that names a refused parameter or schema mode.
+
+        A 400 that names ``chat_template_kwargs`` or ``temperature`` strips it, and a 400
+        about a strict JSON schema turns that schema's ``strict`` off.  Each lesson is cached
+        on the client, so later requests are built without the refused control and at
+        most one request per lesson ever fails.  Returns the recorded ``retry_of`` when the
+        request changed and should be asked for again, otherwise None.
+        """
+
+        import openai
+
+        if not isinstance(error, openai.BadRequestError):
+            return None
+        # The failed attempt's request may be held by a recorder; adapt copies, not it.
+        for key in ("extra_body", "response_format"):
+            if key in request:
+                request[key] = deepcopy(request[key])
+        message = _rejection_text(error).lower()
+        carried = {name for name in STRIPPABLE_PARAMETERS if _carries(request, name)}
+        names = {name for name in carried if name in message}
+        changed = bool(names)
+        if names:
+            self.stripped_parameters |= names
+            self._strip_parameters(request, names)
+        if "strict" in message or "schema" in message or "required" in message:
+            for holder in _response_format_holders(request):
+                schema = holder["response_format"]["json_schema"]
+                if schema.get("strict") is True:
+                    schema["strict"] = False
+                    self.non_strict_schemas.add(_schema_hash(schema))
+                    changed = True
+        if not changed:
+            return None
+        if self.last_controls is not None:
+            self._refresh_controls(request)
+        return {"type": type(error).__name__, "status_code": 400}
+
+    def _refresh_controls(self, request: dict[str, Any]) -> None:
+        """Make the recorded controls state what the adapted request carries."""
+
+        controls = self.last_controls
+        assert controls is not None
+        if "temperature" not in request:
+            controls.pop("temperature", None)
+        if "extra_body" in request:
+            controls["extra_body"] = deepcopy(request["extra_body"])
+        else:
+            controls.pop("extra_body", None)
+        if self.stripped_parameters:
+            controls["stripped_parameters"] = sorted(self.stripped_parameters)
+        if self.non_strict_schemas:
+            controls["strict_json_schema_refused"] = len(self.non_strict_schemas)
 
     def _retry(self, request: dict[str, Any], failure: dict[str, Any], error: Exception) -> Any:
         """Ask for the one transport retry; a refusal surfaces the first error."""
@@ -566,6 +666,44 @@ class PrivateModelAuthoringTransport:
             context_window_tokens=self.context_window_tokens,
             max_completion_tokens=self.max_completion_tokens,
         )
+
+
+def _carries(request: dict[str, Any], name: str) -> bool:
+    body = request.get("extra_body")
+    return name in request or (isinstance(body, dict) and name in body)
+
+
+def _rejection_text(error: BaseException) -> str:
+    """The provider's own words for a 400: the message plus its decoded body."""
+
+    body = getattr(error, "body", None)
+    try:
+        encoded = json.dumps(body, default=str) if body is not None else ""
+    except (TypeError, ValueError):
+        encoded = ""
+    return f"{error} {encoded}"
+
+
+def _response_format_holders(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The mappings of *request*, itself and its extra_body, that hold a json_schema format."""
+
+    holders = [request]
+    body = request.get("extra_body")
+    if isinstance(body, dict):
+        holders.append(body)
+    return [
+        holder
+        for holder in holders
+        if isinstance(holder.get("response_format"), dict)
+        and isinstance(holder["response_format"].get("json_schema"), dict)
+    ]
+
+
+def _schema_hash(json_schema: dict[str, Any]) -> str:
+    """Hash the schema without its strict flag, so one schema has one identity."""
+
+    payload = {key: value for key, value in json_schema.items() if key != "strict"}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _elapsed_ms(started: float) -> int:
