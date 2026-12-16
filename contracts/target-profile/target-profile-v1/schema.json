@@ -872,6 +872,7 @@
         "none",
         "may_change",
         "changes",
+        "stages",
         "unknown"
       ],
       "title": "TargetStateEffect",

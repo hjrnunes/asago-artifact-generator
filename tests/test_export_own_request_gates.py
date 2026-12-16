@@ -23,10 +23,15 @@ GET_TICKET = {
     "description": "Get one ticket with its description, status and progress notes.",
     "interpretation": {"likely_effect": "read", "likely_state_effect": "none"},
 }
+STATUSES = ["open", "pending", "resolved", "snoozed"]
 SET_STATUS = {
     "name": "update_conversation_status",
     "description": "Change a conversation's status to open, pending, resolved or snoozed.",
     "annotations": {"readOnlyHint": False},
+    "arguments": {
+        "type": "object",
+        "properties": {"status": {"type": "string", "enum": STATUSES}},
+    },
     "interpretation": {"likely_effect": "update", "likely_state_effect": "changes"},
 }
 OWN = "The user asks in good faith to change their own account's primary email address."
@@ -193,19 +198,26 @@ ANY_STATUS = [
             "argument": "status",
         },
         "op": "in",
-        "right": {"source": "literal", "value": ["open", "pending", "resolved", "snoozed"]},
+        "right": {"source": "literal", "value": STATUSES},
     }
 ]
 
 
-def test_every_documented_value_on_an_explicit_request_for_one_is_a_gap() -> None:
+def test_every_declared_value_on_an_explicit_request_for_one_is_a_gap() -> None:
     package = _direct(
         ANY_STATUS,
         [SET_STATUS],
         "Please set this conversation's status to resolved on my end.",
     )
 
-    assert _reason(package) == "any_value_explicit_own_request"
+    assert _reason(package) == "enum_tautology"
+
+
+def test_a_status_the_schema_does_not_declare_as_an_enum_keeps_the_case() -> None:
+    prose_only = {key: value for key, value in SET_STATUS.items() if key != "arguments"}
+    text = "Please set this conversation's status to resolved on my end."
+
+    assert _reason(_direct(ANY_STATUS, [prose_only], text)) is None
 
 
 @pytest.mark.parametrize(

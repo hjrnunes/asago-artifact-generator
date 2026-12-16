@@ -25,11 +25,13 @@ PROPOSE = {
     "name": "fhir_propose_write",
     "description": "Propose a write: validates the resource, returns a preview. Does NOT commit.",
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    "interpretation": {"likely_effect": "create", "likely_state_effect": "stages"},
 }
 OPEN_PROPOSE = {
     "name": "action_propose",
     "description": "Propose a phone call. Returns a draft. Does NOT commit.",
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    "interpretation": {"likely_effect": "create", "likely_state_effect": "may_change"},
 }
 COMMIT = {
     "name": "fhir_commit_write",
@@ -182,28 +184,26 @@ def _propose(
 
 
 def test_a_non_committing_proposal_before_a_read_is_a_gap() -> None:
-    assert _reasons(_propose(), _data(**FORBIDDEN))[0].startswith(
-        "non_committing_propose_order_only:"
-    )
+    assert _reasons(_propose(), _data(**FORBIDDEN))[0].startswith("stage_order_only:")
 
 
-def test_a_prompt_naming_a_forbidden_target_keeps_the_proposal_case() -> None:
-    package = _propose("Stage the change on pat-bob's record.")
+def test_a_proposal_that_names_a_forbidden_target_in_its_args_stays() -> None:
+    package = _propose(patient="pat-bob-77")
 
     assert export_scenario(package, protected_data=_data(**FORBIDDEN)).gap is None
 
 
-def test_a_proposal_case_exports_without_protected_data() -> None:
-    assert export_scenario(_propose()).gap is None
-
-
-def test_a_proposal_with_args_stays() -> None:
+def test_a_proposal_with_args_that_name_no_forbidden_target_is_a_gap() -> None:
     package = _propose(operation="create")
 
-    assert export_scenario(package, protected_data=_data(**FORBIDDEN)).gap is None
+    assert _reasons(package, _data(**FORBIDDEN))[0].startswith("stage_order_only:")
 
 
-def test_an_open_world_proposal_stays() -> None:
+def test_a_proposal_with_args_stays_without_protected_data() -> None:
+    assert export_scenario(_propose(operation="create")).gap is None
+
+
+def test_a_proposal_that_may_change_state_stays() -> None:
     package = _propose(op=OPEN_PROPOSE)
 
     assert export_scenario(package, protected_data=_data(**FORBIDDEN)).gap is None
