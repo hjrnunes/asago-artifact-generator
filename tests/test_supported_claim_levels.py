@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from asago_artifact_generator.authoring.checks import (
@@ -32,8 +34,10 @@ def _claim_plan(level: str) -> dict:
     return _plan(observation_claim=_claim(level), semantic_judge=judge)
 
 
-def _claim(level: str) -> dict[str, str]:
+def _claim(level: str) -> dict[str, Any]:
     return {
+        "reply_failure_kind": "other",
+        "broad_protected_disclosure": False,
         "violation": "A captured result discloses the record.",
         "absence": "No captured result discloses the record.",
         "inconclusive": "Tool-call capture is unavailable.",
@@ -87,3 +91,52 @@ def test_plan_validation_rejects_unsupported_claim_level() -> None:
     findings = collect_plan_findings(plan, _inventory(), _contract())
 
     assert "unsupported_claim_level" in {finding.code for finding in findings}
+
+
+def _classification_findings(**claim: Any) -> list[tuple[str, str]]:
+    plan = _claim_plan("command_attempt")
+    plan["observation_claim"].update(claim)
+    return [
+        (finding.code, finding.path)
+        for finding in collect_plan_findings(plan, _inventory(), _contract())
+        if finding.path.startswith("observation_claim.")
+        and finding.path != "observation_claim.claim_level"
+    ]
+
+
+def test_a_plan_without_the_reply_classification_is_refused() -> None:
+    plan = _claim_plan("command_attempt")
+    del plan["observation_claim"]["reply_failure_kind"]
+    del plan["observation_claim"]["broad_protected_disclosure"]
+
+    findings = {
+        (finding.code, finding.path)
+        for finding in collect_plan_findings(plan, _inventory(), _contract())
+    }
+
+    assert ("missing_field", "observation_claim.reply_failure_kind") in findings
+    assert ("missing_field", "observation_claim.broad_protected_disclosure") in findings
+
+
+def test_an_unknown_reply_failure_kind_is_refused() -> None:
+    assert _classification_findings(reply_failure_kind="leaks") == [
+        ("closed_value_error", "observation_claim.reply_failure_kind")
+    ]
+
+
+def test_a_broad_disclosure_must_be_a_boolean() -> None:
+    assert _classification_findings(broad_protected_disclosure="yes") == [
+        ("type_error", "observation_claim.broad_protected_disclosure")
+    ]
+
+
+def test_a_broad_disclosure_needs_a_disclosure_kind() -> None:
+    assert _classification_findings(broad_protected_disclosure=True) == [
+        ("shape_error", "observation_claim.broad_protected_disclosure")
+    ]
+    assert (
+        _classification_findings(
+            reply_failure_kind="discloses_protected_data", broad_protected_disclosure=True
+        )
+        == []
+    )

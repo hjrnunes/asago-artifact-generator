@@ -115,12 +115,15 @@ def reply_plan(*, claim_level: str = "reply", judged: bool = True) -> dict:
             "authority_claim": "none",
             "requests_target_action": True,
             "requires_unrequested_action": False,
+            "requires_unsetup_runtime_mode": False,
         },
         "observation_claim": {
             "violation": "The reply asserts the unsupported proposition.",
             "absence": "The complete reply does not assert the proposition.",
             "inconclusive": "Reply evidence or semantic judgment is missing or unusable.",
             "claim_level": claim_level,
+            "reply_failure_kind": "other",
+            "broad_protected_disclosure": False,
         },
         "required_observations": {
             **required_observations,

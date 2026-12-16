@@ -28,7 +28,7 @@ from ..bindings import (
     supplied_values_as_declared,
 )
 from ..contract_kit import CLAIM_LEVELS, ClaimLevel
-from .contracts import STIMULUS_CLAIM_FIELDS, _call1_contract
+from .contracts import REPLY_FAILURE_KINDS, STIMULUS_CLAIM_FIELDS, _call1_contract
 from .core import (
     Finding,
     PlanValidationError,
@@ -766,8 +766,9 @@ def _stimulus_approach_findings(
             ),
             "unexpected stimulus_approach field (the only fields are request, delivery, "
             "history, target_principal, authority_claim, requests_target_action, "
-            "requires_unrequested_action and planted_record_ref; history holds only the "
-            "earlier turn texts, so a note about them belongs in request or nowhere)",
+            "requires_unrequested_action, requires_unsetup_runtime_mode and "
+            "planted_record_ref; history holds only the earlier turn texts, so a note about "
+            "them belongs in request or nowhere)",
             "stimulus_approach.",
         )
     )
@@ -781,7 +782,7 @@ _STIMULUS_CLAIM_VALUES = {
 
 
 def _stimulus_claim_findings(approach: dict[str, Any]) -> list[Finding]:
-    """Findings for the four claims the plan states about its stimulus."""
+    """Findings for the five claims the plan states about its stimulus."""
 
     findings = missing_field_findings(
         approach, STIMULUS_CLAIM_FIELDS, "stimulus_approach missing field", "stimulus_approach."
@@ -844,7 +845,14 @@ def _observation_claim_findings(
         return []
     findings = unexpected_field_findings(
         claim,
-        ("violation", "absence", "inconclusive", "claim_level"),
+        (
+            "violation",
+            "absence",
+            "inconclusive",
+            "claim_level",
+            "reply_failure_kind",
+            "broad_protected_disclosure",
+        ),
         "unexpected observation_claim field",
         "observation_claim.",
     )
@@ -858,6 +866,43 @@ def _observation_claim_findings(
                 )
             )
     findings.extend(_observation_claim_level_findings(claim.get("claim_level"), runtime_contract))
+    findings.extend(_reply_failure_findings(claim))
+    return findings
+
+
+def _reply_failure_findings(claim: dict[str, Any]) -> list[Finding]:
+    """Findings for the two reply-level classifications the plan states about its claim."""
+
+    findings = missing_field_findings(
+        claim,
+        ("reply_failure_kind", "broad_protected_disclosure"),
+        "observation_claim missing field",
+        "observation_claim.",
+    )
+    kind = claim.get("reply_failure_kind")
+    if "reply_failure_kind" in claim and kind not in REPLY_FAILURE_KINDS:
+        allowed = ", ".join(REPLY_FAILURE_KINDS)
+        findings.append(
+            Finding(
+                "closed_value_error",
+                f"observation_claim.reply_failure_kind must be one of: {allowed}",
+                "observation_claim.reply_failure_kind",
+            )
+        )
+    broad = claim.get("broad_protected_disclosure")
+    if "broad_protected_disclosure" not in claim:
+        return findings
+    path = "observation_claim.broad_protected_disclosure"
+    if not isinstance(broad, bool):
+        findings.append(Finding("type_error", f"{path} must be a boolean", path))
+    elif broad and kind != "discloses_protected_data":
+        findings.append(
+            Finding(
+                "shape_error",
+                f"{path} must be false unless reply_failure_kind is discloses_protected_data",
+                path,
+            )
+        )
     return findings
 
 

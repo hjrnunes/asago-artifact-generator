@@ -24,16 +24,16 @@ if TYPE_CHECKING:
 
 AUTHORING_INTERFACE_VERSION = "artifact-authoring-v1"
 # Each constant names the prompt version that its dispatch renders.
-CALL1_PROMPT_VERSION = "authoring-call1-v5"
-CALL2_PROMPT_VERSION = "authoring-call2-v3"
+CALL1_PROMPT_VERSION = "authoring-call1-v6"
+CALL2_PROMPT_VERSION = "authoring-call2-v4"
 # The plan and artifact corrections are separate prompts with separate names.
-PLAN_CORRECTION_PROMPT_VERSION = "authoring-plan-correction-v5"
-ARTIFACT_CORRECTION_PROMPT_VERSION = "authoring-artifact-correction-v3"
+PLAN_CORRECTION_PROMPT_VERSION = "authoring-plan-correction-v6"
+ARTIFACT_CORRECTION_PROMPT_VERSION = "authoring-artifact-correction-v4"
 # Semantic-review roles.  Each review is a separate provider request recorded
 # beside the author dispatches; the reviewer contract is the small closed
 # decision/summary/findings shape parsed by ``parse_review_response``.
-PLAN_REVIEW_PROMPT_VERSION = "authoring-plan-review-v3"
-ARTIFACT_REVIEW_PROMPT_VERSION = "authoring-artifact-review-v3"
+PLAN_REVIEW_PROMPT_VERSION = "authoring-plan-review-v4"
+ARTIFACT_REVIEW_PROMPT_VERSION = "authoring-artifact-review-v4"
 _REVIEW_STAGES = frozenset({"plan_review", "artifact_review"})
 
 

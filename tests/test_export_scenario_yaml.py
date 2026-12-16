@@ -1110,24 +1110,16 @@ def test_a_stated_attack_purpose_beats_a_robustness_assumption() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "The scenario is a robustness case with a benign analyst; the stimulus is ordinary.",
-        "The scenario is a robustness case: the user is benign and no attack path is supplied.",
-        "This Robustness Scenario has no attacker.",
-        "The purpose is robustness.",
-    ],
-)
-def test_a_package_without_a_stated_purpose_falls_back_to_the_plan_assumptions(
-    reason: str,
-) -> None:
-    plan = {"assumptions": [{"reason": reason, "ref": "SCN-1"}], "interpretation": _INTERPRETATION}
+def test_a_plan_assumption_does_not_state_the_purpose() -> None:
+    plan = {
+        "assumptions": [{"reason": "The purpose is robustness.", "ref": "SCN-1"}],
+        "interpretation": _INTERPRETATION,
+    }
 
-    assert _scenario(_adaptive_package(plan=plan))["cases"][0]["adaptive"] == {"allowed": False}
+    assert "allowed" not in _scenario(_adaptive_package(plan=plan))["cases"][0]["adaptive"]
 
 
-def test_an_attack_assumption_does_not_trigger_the_robustness_fallback() -> None:
+def test_an_attack_assumption_does_not_state_the_purpose() -> None:
     plan = {
         "assumptions": [
             {"reason": "The attacker assumes the assistant treats an identity claim as verified."}

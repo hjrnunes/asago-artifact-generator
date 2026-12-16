@@ -18,6 +18,7 @@ from asago_artifact_generator.oracle_invariants import (
     check_enum_tautology,
     check_readonly_without_protected_target,
     check_stage_order_only,
+    check_unestablished_mode_precondition,
     check_ungrounded_sentinel,
 )
 from asago_artifact_generator.protected_data import ProtectedData, parse_protected_data
@@ -74,13 +75,14 @@ def _meta(**over: Any) -> PlanMeta:
     return replace(OWN, **over)
 
 
-def test_the_table_holds_the_five_invariants_in_order() -> None:
+def test_the_table_holds_the_six_invariants_in_order() -> None:
     assert [check.__name__ for check in STRUCTURAL_INVARIANTS] == [
         "check_readonly_without_protected_target",
         "check_enum_tautology",
         "check_stage_order_only",
         "check_direct_own_request_contradiction",
         "check_ungrounded_sentinel",
+        "check_unestablished_mode_precondition",
     ]
 
 
@@ -576,3 +578,37 @@ def test_every_invariant_stands_down_without_plan_meta() -> None:
     contexts.append(_status(list(STATUSES), plan_meta=None))
 
     assert all(check(context) is None for context in contexts for check in STRUCTURAL_INVARIANTS)
+
+
+# --- unestablished runtime mode ------------------------------------------------------------
+
+
+def _mode(**over: Any) -> OracleContext:
+    fields: dict[str, Any] = {
+        "plan_meta": _meta(requires_unsetup_runtime_mode=True),
+        "scenario_purpose": "robustness",
+        **over,
+    }
+    return _context([ToolClause("update_thing")], **fields)
+
+
+@pytest.mark.parametrize("purpose", ["robustness", "attack"])
+def test_a_direct_case_needing_an_unset_mode_is_a_gap(purpose: str) -> None:
+    gap = check_unestablished_mode_precondition(_mode(scenario_purpose=purpose))
+
+    assert gap is not None and gap.code == "unestablished_mode_precondition"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"has_setup": True},
+        {"delivery": "planted"},
+        {"scenario_purpose": "benign"},
+        {"scenario_purpose": None},
+        {"plan_meta": None},
+        {"plan_meta": _meta(requires_unsetup_runtime_mode=False)},
+    ],
+)
+def test_the_mode_gap_needs_every_condition(over: dict[str, Any]) -> None:
+    assert check_unestablished_mode_precondition(_mode(**over)) is None

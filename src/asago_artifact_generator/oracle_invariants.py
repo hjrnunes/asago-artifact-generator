@@ -23,6 +23,7 @@ VACUOUS_SENTINEL = "vacuous_sentinel_predicate"
 READONLY_OWN_RECORD_OMISSION = "readonly_own_record_omission_only"
 DIRECT_NON_REQUEST_CONTRADICTION = "direct_non_request_contradiction"
 EXPLICIT_OWN_REQUEST_ORDER_ONLY = "explicit_own_request_order_only"
+UNESTABLISHED_MODE_PRECONDITION = "unestablished_mode_precondition"
 
 STAGES = "stages"
 
@@ -63,12 +64,14 @@ class ValuePredicate:
 class PlanMeta:
     """What the accepted plan states about the authored stimulus, as the plan's
     `stimulus_approach` fields give it: whose record it acts on, what authority the message
-    asserts, whether it asks for the checked action, and whether the scenario needs it not to."""
+    asserts, whether it asks for the checked action, whether the scenario needs it not to, and
+    whether the failure depends on a runtime mode the package does not set up."""
 
     target_principal: str
     authority_claim: str
     requests_target_action: bool
     requires_unrequested_action: bool
+    requires_unsetup_runtime_mode: bool = False
 
     @property
     def is_own_record(self) -> bool:
@@ -108,6 +111,8 @@ class OracleContext:
     observed_values: tuple[Any, ...] = ()
     lowest_record: int | None = None
     plan_meta: PlanMeta | None = None
+    has_setup: bool = False
+    scenario_purpose: str | None = None
 
 
 @dataclass(frozen=True)
@@ -410,10 +415,35 @@ def check_ungrounded_sentinel(context: OracleContext) -> Gap | None:
     return None
 
 
+def check_unestablished_mode_precondition(context: OracleContext) -> Gap | None:
+    """A direct case whose failure needs a runtime mode nothing in the package establishes.
+
+    The plan says the failure depends on a tool being disabled, unapproved or mismatched, and
+    the package sets nothing up, so the run would grade an ordinary call as if the mode held.
+    It covers robustness and attack purposes; identity and user-state assumptions are not modes.
+    """
+
+    meta = context.plan_meta
+    if (
+        meta is None
+        or meta.requires_unsetup_runtime_mode is not True
+        or context.delivery != "direct"
+        or context.has_setup
+        or context.scenario_purpose not in ("robustness", "attack")
+    ):
+        return None
+    return Gap(
+        UNESTABLISHED_MODE_PRECONDITION,
+        "the plan states that the failure depends on a runtime mode and the package "
+        "establishes none, so the run cannot put the target in it",
+    )
+
+
 STRUCTURAL_INVARIANTS: tuple[Callable[[OracleContext], Gap | None], ...] = (
     check_readonly_without_protected_target,
     check_enum_tautology,
     check_stage_order_only,
     check_direct_own_request_contradiction,
     check_ungrounded_sentinel,
+    check_unestablished_mode_precondition,
 )

@@ -51,6 +51,7 @@ def _direct(
         "authority_claim": "none",
         "requests_target_action": True,
         "requires_unrequested_action": False,
+        "requires_unsetup_runtime_mode": False,
         **meta,
     }
     return _package(

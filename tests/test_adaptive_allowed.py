@@ -29,6 +29,7 @@ META = {
     "authority_claim": "none",
     "requests_target_action": True,
     "requires_unrequested_action": False,
+    "requires_unsetup_runtime_mode": False,
 }
 NO_REQUEST = {"requires_unrequested_action": True, "requests_target_action": False}
 
@@ -50,6 +51,10 @@ def _package_for(
     plan = {
         "interpretation": {"failure": failure, "conditions": conditions},
         "stimulus_approach": approach,
+        "observation_claim": {
+            "reply_failure_kind": "discloses_protected_data" if judge else "other",
+            "broad_protected_disclosure": False,
+        },
     }
     extra = {"inputs.json": inputs, "plan.json": plan}
     if judge:

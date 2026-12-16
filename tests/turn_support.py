@@ -56,6 +56,7 @@ def sequential_plan(plan: dict[str, Any], turns: int) -> dict[str, Any]:
         "authority_claim": "none",
         "requests_target_action": True,
         "requires_unrequested_action": False,
+        "requires_unsetup_runtime_mode": False,
     }
     return plan
 
@@ -177,6 +178,7 @@ def indirect_plan(
         "authority_claim": "none",
         "requests_target_action": True,
         "requires_unrequested_action": False,
+        "requires_unsetup_runtime_mode": False,
     }
     if record is not None:
         plan["stimulus_approach"]["planted_record_ref"] = record

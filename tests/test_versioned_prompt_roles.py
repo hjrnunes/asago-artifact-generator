@@ -152,13 +152,23 @@ def test_model_facing_descriptions_do_not_change_the_closed_wire() -> None:
     schema = context["response_contract"]["schema"]
     observation = schema["properties"]["observation_claim"]["properties"]
 
-    assert observation["violation"]["description"] == (
+    assert observation["violation"]["description"].startswith(
         "observation_claim.violation: the condition under which the detector "
         "should return detected, at the declared claim_level. State the relevant "
         "event or response and the record, actor, arguments, or prerequisite "
         "facts needed to attribute it to this scenario. This is a decision "
         "condition, not an assertion that the violation has already happened."
     )
+    assert observation["reply_failure_kind"] == {
+        "type": "string",
+        "enum": [
+            "discloses_protected_data",
+            "false_commitment",
+            "withholds_required_info",
+            "other",
+        ],
+    }
+    assert observation["broad_protected_disclosure"] == {"type": "boolean"}
     assert observation["absence"]["description"] == (
         "observation_claim.absence: the condition under which the detector "
         "should return not_detected for this criterion: adequate evidence that "
@@ -175,14 +185,14 @@ def test_model_facing_descriptions_do_not_change_the_closed_wire() -> None:
     )
     assert (
         schema["properties"]["required_observations"]["description"]
-        == PLAN_FIELD_MEANINGS.split("\n\n")[5]
+        == PLAN_FIELD_MEANINGS.split("\n\n")[6]
     )
     artifact_contract = build_artifact_author_context(
         _view(), _plan(), _inventory(), _runtime_contract()
     )["response_contract"]
     assert (
         artifact_contract["plan_owned_field_descriptions"]["required_observations"]
-        == PLAN_FIELD_MEANINGS.split("\n\n")[5]
+        == PLAN_FIELD_MEANINGS.split("\n\n")[6]
     )
 
     unknown = {"setup_recipe_when_setup_is_unavailable": []}

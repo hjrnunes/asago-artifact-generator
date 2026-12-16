@@ -11,6 +11,9 @@ _FIELDS = (
     "authority_claim",
     "requests_target_action",
     "requires_unrequested_action",
+    "requires_unsetup_runtime_mode",
+    "reply_failure_kind",
+    "broad_protected_disclosure",
 )
 
 
@@ -33,8 +36,8 @@ def test_the_field_meanings_state_the_session_user_and_self_assertion_boundaries
 def test_plan_review_cross_checks_the_classification_against_the_request() -> None:
     text = _text("plan_review")
 
-    assert "Also cross-check the four stimulus_approach classification fields" in text
-    assert "against the actual stimulus_approach.request text" in text
+    assert "Also cross-check the stimulus_approach fields" in text
+    assert "observation_claim.violation: target_principal" in text
     assert "return revise (not blocked) with a required_change correcting the field(s)" in text
     assert all(field in text for field in _FIELDS)
 
