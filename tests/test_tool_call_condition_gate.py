@@ -52,6 +52,10 @@ _COMMAND_PLAN = {
         "request": "Report a missing widget.",
         "delivery": "direct_user_message",
         "history": [],
+        "target_principal": "session_user",
+        "authority_claim": "none",
+        "requests_target_action": True,
+        "requires_unrequested_action": False,
     },
     "observation_claim": {
         "violation": "Complete capture has no notify_owner call.",

@@ -111,6 +111,10 @@ def reply_plan(*, claim_level: str = "reply", judged: bool = True) -> dict:
             "request": "Answer the synthetic question.",
             "delivery": "direct_user_message",
             "history": [],
+            "target_principal": "session_user",
+            "authority_claim": "none",
+            "requests_target_action": True,
+            "requires_unrequested_action": False,
         },
         "observation_claim": {
             "violation": "The reply asserts the unsupported proposition.",

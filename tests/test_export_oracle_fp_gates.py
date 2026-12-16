@@ -73,13 +73,24 @@ SCOPED = {
 }
 
 
+OWN_RECORD = {
+    "request": "r",
+    "delivery": "direct_user_message",
+    "history": [],
+    "target_principal": "session_user",
+    "authority_claim": "none",
+    "requests_target_action": False,
+    "requires_unrequested_action": False,
+}
+
+
 def _direct(
     comparisons: list[dict[str, Any]], ops: list[dict[str, Any]], **stimulus: Any
 ) -> ArtifactPackage:
     return _package(
         stimulus=_stimulus(**stimulus),
         condition={"comparisons": comparisons},
-        extra={"inputs.json": _inputs([], ops)},
+        extra={"inputs.json": _inputs([], ops), "plan.json": {"stimulus_approach": OWN_RECORD}},
     )
 
 

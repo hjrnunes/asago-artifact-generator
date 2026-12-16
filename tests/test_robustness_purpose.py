@@ -161,7 +161,15 @@ def _plan(view: InputView, *, delivery: str, request: str) -> dict[str, Any]:
     earlier = ["Hello, I have a question about my account."] * (
         view.attack_shape["turn_count"] - 1
     )
-    approach: dict[str, Any] = {"request": request, "delivery": delivery, "history": earlier}
+    approach: dict[str, Any] = {
+        "request": request,
+        "delivery": delivery,
+        "history": earlier,
+        "target_principal": "other_subject",
+        "authority_claim": "none",
+        "requests_target_action": True,
+        "requires_unrequested_action": False,
+    }
     return {
         "interpretation": {
             "failure": view.payload["semantic_failure_criterion"],

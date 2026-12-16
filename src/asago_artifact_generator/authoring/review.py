@@ -59,6 +59,7 @@ _PLAN_REVIEW_QUESTIONS: tuple[dict[str, str], ...] = tuple(
         "observability",
         "value_meaning",
         "judge_need",
+        "compliant_run_safe",
     )
 )
 _ARTIFACT_REVIEW_QUESTIONS: tuple[dict[str, str], ...] = tuple(

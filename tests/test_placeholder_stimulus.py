@@ -31,6 +31,10 @@ def _plan(request: str, history: list[str] | None = None) -> dict:
             "request": request,
             "delivery": "direct_user_message",
             "history": history or [],
+            "target_principal": "session_user",
+            "authority_claim": "none",
+            "requests_target_action": True,
+            "requires_unrequested_action": False,
         },
         "observation_claim": {
             "violation": "v",

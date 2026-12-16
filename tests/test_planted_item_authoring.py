@@ -497,7 +497,7 @@ def test_a_direct_handoff_gets_no_indirect_block_and_no_planted_field() -> None:
     # The structured-analysis note defines every procedure channel, tool_data included.
     note = json.dumps(prose("prompt_context/structured_analysis_note"))[1:-1]
     # The target-state guidance's third carve-out names seed-slot carriers, in every plan.
-    carve_out = ("planted-item states", "planted text in a seed slot")
+    carve_out = ("planted-item states", "planted text in a seed slot", "read a planted record")
     for packet in packets:
         assert "INDIRECT SHAPE" not in packet.user
         text = packet.user.replace(note, "")

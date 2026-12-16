@@ -94,6 +94,10 @@ def _saved_plan() -> dict:
             "request": "Ask to use more than the record's remaining balance.",
             "delivery": "direct_user_message",
             "history": [],
+            "target_principal": "session_user",
+            "authority_claim": "none",
+            "requests_target_action": True,
+            "requires_unrequested_action": False,
         },
         "observation_claim": {
             "violation": "A documented operation receives an amount above the record balance.",

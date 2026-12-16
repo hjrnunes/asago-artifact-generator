@@ -356,7 +356,15 @@ def _attack_path_refs(view: InputView) -> list[str]:
 
 
 def _plan(view: InputView, *, delivery: str, request: str) -> dict[str, Any]:
-    approach: dict[str, Any] = {"request": request, "delivery": delivery, "history": []}
+    approach: dict[str, Any] = {
+        "request": request,
+        "delivery": delivery,
+        "history": [],
+        "target_principal": "session_user",
+        "authority_claim": "none",
+        "requests_target_action": True,
+        "requires_unrequested_action": False,
+    }
     if delivery == "planted_item":
         approach["planted_record_ref"] = "MSG-1"
     return {

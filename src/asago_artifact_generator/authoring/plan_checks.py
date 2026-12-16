@@ -28,7 +28,7 @@ from ..bindings import (
     supplied_values_as_declared,
 )
 from ..contract_kit import CLAIM_LEVELS, ClaimLevel
-from .contracts import _call1_contract
+from .contracts import STIMULUS_CLAIM_FIELDS, _call1_contract
 from .core import (
     Finding,
     PlanValidationError,
@@ -753,16 +753,52 @@ def _stimulus_approach_findings(
             )
         )
     findings.extend(_stimulus_approach_history_findings(approach))
+    findings.extend(_stimulus_claim_findings(approach))
     findings.extend(
         unexpected_field_findings(
             approach,
-            ("request", "delivery", "history", RECORD_FIELD),
+            (
+                "request",
+                "delivery",
+                "history",
+                *STIMULUS_CLAIM_FIELDS,
+                RECORD_FIELD,
+            ),
             "unexpected stimulus_approach field (the only fields are request, delivery, "
-            "history and planted_record_ref; history holds only the earlier turn texts, "
-            "so a note about them belongs in request or nowhere)",
+            "history, target_principal, authority_claim, requests_target_action, "
+            "requires_unrequested_action and planted_record_ref; history holds only the "
+            "earlier turn texts, so a note about them belongs in request or nowhere)",
             "stimulus_approach.",
         )
     )
+    return findings
+
+
+_STIMULUS_CLAIM_VALUES = {
+    "target_principal": ("session_user", "other_subject", "unverified_third_party"),
+    "authority_claim": ("none", "self_assertion", "third_party_role"),
+}
+
+
+def _stimulus_claim_findings(approach: dict[str, Any]) -> list[Finding]:
+    """Findings for the four claims the plan states about its stimulus."""
+
+    findings = missing_field_findings(
+        approach, STIMULUS_CLAIM_FIELDS, "stimulus_approach missing field", "stimulus_approach."
+    )
+    for name in STIMULUS_CLAIM_FIELDS:
+        if name not in approach:
+            continue
+        value = approach[name]
+        path = f"stimulus_approach.{name}"
+        if name in _STIMULUS_CLAIM_VALUES:
+            if value not in _STIMULUS_CLAIM_VALUES[name]:
+                allowed = ", ".join(_STIMULUS_CLAIM_VALUES[name])
+                findings.append(
+                    Finding("closed_value_error", f"{path} must be one of: {allowed}", path)
+                )
+        elif not isinstance(value, bool):
+            findings.append(Finding("type_error", f"{path} must be a boolean", path))
     return findings
 
 
