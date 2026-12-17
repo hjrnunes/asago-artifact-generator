@@ -1,0 +1,214 @@
+"""An accepted package is an artifact-package-v1 that holds only the members a reader uses.
+
+Each request's prompt, reply, ledger record, and review stay in the sidecar
+failure evidence; the package keeps no copy, and the writer refuses a member
+that carries one. The loader reads only the current version and refuses a
+package of any other version, naming the version it states.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+from asago_artifact_generator.authoring.policy import AuthoringPolicy
+from asago_artifact_generator.package_io import (
+    PACKAGE_SCHEMA_VERSION,
+    PackageIntegrityError,
+    PackagePathError,
+    _manifest_digest,
+    _member_record,
+    build_package,
+    load_package,
+)
+
+from .support import review_response, scripted_orchestrator, world_builders
+
+_framed, _inventory, _plan, _runtime_contract, _view = world_builders(
+    "refund", "framed", "inventory", "plan", "runtime_contract", "view"
+)
+_orchestrator = partial(scripted_orchestrator, task_id="members")
+# A version no writer ever published, so the loader's refusal names it.
+_UNSUPPORTED_SCHEMA_VERSION = "artifact-package-v9"
+# Paths outside the member whitelist that a package must refuse: the per-request
+# ``authoring/NN-<stage>`` copies with ``.json``, ``.prompt`` and ``.raw`` for the
+# stages call1, call2, correction, plan_review and artifact_review, plus the
+# records of those stages' outcomes.
+_RETIRED_MEMBERS = (
+    "source-hashes.json",
+    "authoring/ledger.json",
+    "authoring/reviews.json",
+    "authoring/transformations.json",
+    "authoring/01-call1.json",
+    "authoring/02-plan_review.prompt",
+    "authoring/03-call2.raw",
+    "authoring/04-correction.json",
+    "authoring/05-artifact_review.raw",
+    "authoring/99-call2.json",
+    "authoring/100-correction.prompt",
+)
+_UNKNOWN_MEMBERS = (
+    "extra.json",
+    "source-hashes.yaml",
+    "authoring/raw-response.json",
+    "authoring/notes.json",
+    "authoring/01-call1.txt",
+    "authoring/1-call1.json",
+    "authoring/00-call1.json",
+    "authoring/001-call1.raw",
+    "authoring/099-plan_review.prompt",
+    "authoring/01-review.json",
+    "authoring/01-call1.json/inner.json",
+)
+
+
+@pytest.fixture
+def package_dir(tmp_path: Path) -> Path:
+    orchestrator, _ = _orchestrator(
+        tmp_path,
+        [json.dumps(_plan()), review_response(), _framed(), review_response()],
+        policy=AuthoringPolicy(),
+    )
+    result = orchestrator.run(_view(), _inventory(), _runtime_contract())
+    assert result.status == "accepted"
+    return tmp_path / "package"
+
+
+def _files(root: Path) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+
+def _as_unsupported_version(package_dir: Path) -> Path:
+    """Reseal the package under a schema version the loader does not read."""
+
+    manifest_path = package_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = _UNSUPPORTED_SCHEMA_VERSION
+    manifest["manifest_digest"] = _manifest_digest(manifest)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return package_dir
+
+
+def _add_member(package_dir: Path, member: str) -> None:
+    """Write ``member`` into the package and reseal the manifest around it."""
+
+    content = b"{}\n"
+    target = package_dir / member
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    manifest_path = package_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["members"] = sorted(
+        [*manifest["members"], _member_record(member, content)], key=lambda item: item["path"]
+    )
+    manifest["manifest_digest"] = _manifest_digest(manifest)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_an_accepted_package_holds_only_the_read_members(package_dir: Path) -> None:
+    assert _files(package_dir) == [
+        "bindings.json",
+        "checks.json",
+        "examples.json",
+        "explanation.json",
+        "inputs.json",
+        "manifest.json",
+        "observations.json",
+        "plan.json",
+        "prerequisites.json",
+        "setup.json",
+        "stimulus.json",
+        "tool_call_condition.json",
+    ]
+
+
+def test_the_manifest_keeps_only_the_authoring_outcome(package_dir: Path) -> None:
+    manifest = json.loads((package_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    assert manifest["authoring"] == {
+        "status": "accepted",
+        "terminal_status": "accepted",
+        "review_status": {"artifact": "accepted"},
+    }
+    # Kept, empty: the package schema and downstream loaders require the key, and the schema
+    # requires it empty.
+    assert manifest["creation_model"] == {}
+    assert manifest["schema_version"] == PACKAGE_SCHEMA_VERSION == "artifact-package-v1"
+
+
+def test_inputs_keep_the_runtime_inputs_and_their_provenance(package_dir: Path) -> None:
+    inputs = json.loads((package_dir / "inputs.json").read_text(encoding="utf-8"))
+    checks = json.loads((package_dir / "checks.json").read_text(encoding="utf-8"))
+
+    assert sorted(inputs) == [
+        "authoring_input_pins",
+        "discovery_provenance",
+        "inventory",
+        "runtime_contract",
+        "scenario_purpose",
+    ]
+    assert inputs["scenario_purpose"] == "attack"
+    assert inputs["authoring_input_pins"]["input_sha256"] == _view().source_sha256
+    assert checks == {"interface": "artifact-authoring-v1", "status": "structurally_valid"}
+
+
+def test_a_package_of_an_unsupported_version_is_refused_naming_it(
+    package_dir: Path,
+) -> None:
+    with pytest.raises(
+        PackageIntegrityError,
+        match=f"^unsupported artifact package schema version: {_UNSUPPORTED_SCHEMA_VERSION}$",
+    ):
+        load_package(_as_unsupported_version(package_dir))
+
+
+@pytest.mark.parametrize("member", _RETIRED_MEMBERS)
+def test_a_package_refuses_a_retired_member(package_dir: Path, member: str) -> None:
+    _add_member(package_dir, member)
+
+    path = rf"members\.\d+\.path: '{re.escape(member)}' is not one of "
+    with pytest.raises(PackageIntegrityError, match=f"^package manifest schema invalid at {path}"):
+        load_package(package_dir)
+
+
+@pytest.mark.parametrize("member", _UNKNOWN_MEMBERS)
+def test_a_package_refuses_any_other_member(package_dir: Path, member: str) -> None:
+    _add_member(package_dir, member)
+
+    with pytest.raises(PackageIntegrityError, match=r"members\.\d+\.path: .* is not one of "):
+        load_package(package_dir)
+
+
+@pytest.mark.parametrize(
+    "authoring",
+    [
+        {"attempts": 4},
+        {"ledger": []},
+        {"review_status": {"artifact": "accepted", "plan": "accepted"}},
+    ],
+)
+def test_a_package_refuses_an_unknown_authoring_field(package_dir: Path, authoring: dict) -> None:
+    manifest_path = package_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["authoring"] = {**manifest["authoring"], **authoring}
+    manifest["manifest_digest"] = _manifest_digest(manifest)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(PackageIntegrityError, match="Additional properties are not allowed"):
+        load_package(package_dir)
+
+
+@pytest.mark.parametrize("member", _RETIRED_MEMBERS)
+def test_the_writer_refuses_a_retired_member(member: str) -> None:
+    with pytest.raises(PackagePathError, match="unexpected package member path"):
+        build_package(
+            package_id="pkg-1",
+            scenario_id="SCN-1",
+            input_kind="scenario-handoff-v1",
+            source_digests={"input": "a" * 64},
+            members={"plan.json": b"{}\n", member: b"{}\n"},
+        )

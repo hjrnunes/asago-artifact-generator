@@ -1,22 +1,45 @@
-"""CLI: scenario YAML → runs/{scenario_id}/{scenario_id}-garak.json (one-shot LLM)."""
+"""CLI: target-free artifact authoring (`generate`) and scenario export (`export-scenario`)."""
 
 from __future__ import annotations
 
 import json
-import logging
+from collections.abc import Callable, Sequence
+from copy import deepcopy
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
-from .extract import load_scenario
-from .garak.gen import generate_artifact, list_scenario_files
-from .garak.spec_io import MANIFEST_FILE, runs_dir
+from .authoring.core import (
+    AUTHORING_CONTEXT_WINDOW_TOKENS,
+    AUTHORING_MAX_COMPLETION_TOKENS,
+    AUTHORING_THINKING_EXTRA_BODY,
+    REVIEW_THINKING_EXTRA_BODY,
+    AuthoringTransport,
+)
+from .authoring.orchestrator import AuthoringOrchestrator
+from .authoring.policy import AuthoringPolicy, AuthoringResult
+from .authoring.provider_calls import ProviderCallLog, provider_calls_path
+from .authoring.transport import PrivateModelAuthoringTransport
+from .export_scenario_yaml import export_scenario
+from .input_adapter import InputSourceError, load_input
+from .profiles import AuthoringProfile, ProfileLoadError, load_authoring_profile
+from .protected_data import load_protected_data
+from .runtime_contract import RuntimeContractError, load_runtime_contract
+from .target_inputs import TargetInputError, load_target_inputs
 
 app = typer.Typer(
     help="Policy-driven agentic red-teaming artifact generator.",
     no_args_is_help=True,
 )
+
+TransportFactory = Callable[..., AuthoringTransport]
+
+
+def run(args: Sequence[str], *, prog_name: str, transport_factory: TransportFactory) -> None:
+    """Run the CLI with *transport_factory* building the provider transport."""
+
+    app(args=list(args), prog_name=prog_name, obj=transport_factory)
 
 
 @app.callback()
@@ -26,130 +49,253 @@ def _main() -> None:
 
 @app.command()
 def generate(
-    scenarios: Annotated[
-        list[Path] | None,
-        typer.Argument(
-            help="Scenario YAML file(s). If omitted, processes all in examples/scenarios/",
+    ctx: typer.Context,
+    source: Annotated[
+        Path,
+        typer.Argument(help="Producer scenario-handoff-v1 JSON/YAML file."),
+    ],
+    target_profile: Annotated[
+        Path,
+        typer.Option(
+            "--target-profile",
+            help="Producer execution-target-profile-v1 discovery output.",
+        ),
+    ],
+    runtime_contract: Annotated[
+        Path,
+        typer.Option(
+            "--runtime-contract", help="Supplied target-free runtime contract JSON/YAML."
+        ),
+    ],
+    profile: Annotated[
+        str,
+        typer.Option(
+            "--profile",
+            help=(
+                "Named private authoring profile (required). Values are loaded in "
+                "process and never persisted."
+            ),
+        ),
+    ],
+    target_observations: Annotated[
+        Path | None,
+        typer.Option(
+            "--target-observations",
+            help="Optional producer runtime-context JSON/YAML discovery output.",
         ),
     ] = None,
     output_dir: Annotated[
-        Path | None,
-        typer.Option("--output-dir", help="Override runs/ output directory (default: runs/)"),
+        Path,
+        typer.Option("--output-dir", help="Directory receiving the immutable package."),
+    ] = Path("runs/authoring"),
+    task_id: Annotated[
+        str | None,
+        typer.Option("--task-id", help="Stable task identity used in package metadata."),
     ] = None,
-    prompt: Annotated[
-        Path | None,
+    plan_max_corrections: Annotated[
+        int | None,
         typer.Option(
-            "--prompt",
-            help="Override generation prompt (default: prompts/generate_artifact.md)",
+            "--plan-max-corrections",
+            help="Plan-stage correction allowance (default: 1). Zero disables plan corrections.",
         ),
     ] = None,
-    dry_run: Annotated[
-        bool,
-        typer.Option("--dry-run", help="Classify + LLM + validate only — do not write garak JSON"),
-    ] = False,
-    no_llm: Annotated[
-        bool,
-        typer.Option("--no-llm", help="Refuse LLM (only useful for skip check)"),
-    ] = False,
-    force: Annotated[
+    artifact_max_corrections: Annotated[
+        int | None,
+        typer.Option(
+            "--artifact-max-corrections",
+            help=(
+                "Artifact-stage correction allowance (default: 1). Zero disables "
+                "artifact corrections."
+            ),
+        ),
+    ] = None,
+    review_plan: Annotated[
         bool,
         typer.Option(
-            "--force",
-            help="Write garak JSON even if artifact validation fails (result is still not ok)",
+            "--review-plan/--no-review-plan",
+            help="Review the plan semantically before artifact authoring (default: enabled).",
         ),
-    ] = False,
-    verbose: Annotated[
+    ] = True,
+    review_artifact: Annotated[
         bool,
-        typer.Option("-v", "--verbose", help="Verbose logging"),
-    ] = False,
+        typer.Option(
+            "--review-artifact/--no-review-artifact",
+            help="Review the artifact semantically before packaging (default: enabled).",
+        ),
+    ] = True,
+    review_model_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--review-model-profile",
+            help=(
+                "Recorded name of an already-authorized reviewer profile; the default "
+                "inherits the configured private authoring profile."
+            ),
+        ),
+    ] = None,
+    profiles_file: Annotated[
+        Path,
+        typer.Option(
+            "--profiles-file",
+            help="YAML file containing the named private authoring profiles.",
+        ),
+    ] = Path("config/model-profiles.yaml"),
 ) -> None:
-    """Generate Garak artifacts from scenario YAMLs."""
+    """Author one immutable package from a producer scenario handoff and discovery output."""
 
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(levelname)-5s %(name)s: %(message)s",
+    policy = _authoring_policy(
+        plan_max_corrections=plan_max_corrections,
+        artifact_max_corrections=artifact_max_corrections,
+        review_plan=review_plan,
+        review_artifact=review_artifact,
+        review_model_profile=(
+            review_model_profile if review_model_profile is not None else profile
+        ),
     )
-    log = logging.getLogger(__name__)
+    try:
+        view = load_input(source)
+    except InputSourceError as exc:
+        raise typer.BadParameter(str(exc), param_hint=str(source)) from None
+    try:
+        inventory_data, discovery_provenance = load_target_inputs(
+            target_profile,
+            target_observations,
+        )
+    except TargetInputError as exc:
+        raise typer.BadParameter(str(exc), param_hint=str(target_profile)) from None
+    try:
+        runtime_data = load_runtime_contract(runtime_contract)
+    except RuntimeContractError as exc:
+        raise typer.BadParameter(str(exc), param_hint=str(runtime_contract)) from None
+    stable_task_id = task_id or view.scenario_id
+    try:
+        connection = load_authoring_profile(profiles_file, profile)
+    except ProfileLoadError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--profile/--profiles-file") from None
+    transport_factory = ctx.obj if ctx.obj is not None else PrivateModelAuthoringTransport
+    transport = transport_factory(
+        **_transport_options(connection),
+        extra_body=_request_body(AUTHORING_THINKING_EXTRA_BODY, connection),
+        review_extra_body=_request_body(REVIEW_THINKING_EXTRA_BODY, connection),
+        review_fill_context=True,
+    )
+    package_dir = output_dir / stable_task_id
+    if hasattr(transport, "call_recorder"):
+        call_log = ProviderCallLog(
+            provider_calls_path(package_dir), task_id=stable_task_id, scenario_id=view.scenario_id
+        )
+        call_log.truncate()
+        transport.call_recorder = call_log
+    result = AuthoringOrchestrator(
+        transport=transport,
+        package_dir=package_dir,
+        task_id=stable_task_id,
+        policy=policy,
+        discovery_provenance=discovery_provenance,
+    ).run(view, inventory_data, runtime_data)
+    _report_result(result)
 
-    prompt_path = prompt
-    paths = list(scenarios) if scenarios else list_scenario_files()
-    if not paths:
-        typer.echo("No scenario files found.", err=True)
-        raise typer.Exit(1)
 
-    manifest: list[dict] = []
-    coverage_counts = {"full": 0, "partial": 0, "skip": 0}
-    validation_failed = 0
-    process_errors = 0
-    failed = False
+@app.command("export-scenario")
+def export_scenario_command(
+    package: Annotated[Path, typer.Argument(help="An artifact-package-v1 directory.")],
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Write the scenario YAML here instead of stdout.")
+    ] = None,
+    protected_data: Annotated[
+        Path | None,
+        typer.Option(
+            "--protected-data",
+            help="A protected-data-v1 JSON or YAML file: a reply-judged package whose rubric "
+            "discloses what it names exports as an output_contains check.",
+        ),
+    ] = None,
+) -> None:
+    """Export a package as scenario.yaml; if it cannot, print a capability-gap record, exit 3."""
 
-    for path in paths:
-        try:
-            ctx = load_scenario(path)
-            result = generate_artifact(
-                ctx,
-                prompt_path=prompt_path,
-                output_dir=output_dir,
-                use_llm=not no_llm,
-                force=force,
-                dry_run=dry_run,
-            )
-            entry = {
-                "scenario_id": result.scenario_id,
-                "ok": result.ok,
-                "gate_result": result.gate,
-                "gate_reason": result.gate_reason,
-                "artifact_path": result.artifact_path,
+    try:
+        protected = load_protected_data(protected_data) if protected_data else None
+        exported = export_scenario(package, protected_data=protected)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if exported.gap is not None:
+        typer.echo(json.dumps(exported.gap))
+        raise typer.Exit(3)
+    if out is None:
+        typer.echo(exported.to_yaml(), nl=False)
+    else:
+        out.write_text(exported.to_yaml(), encoding="utf-8")
+
+
+def _authoring_policy(**options: Any) -> AuthoringPolicy:
+    try:
+        return AuthoringPolicy.from_cli(**options)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+
+
+def _request_body(
+    thinking_body: dict[str, Any], connection: AuthoringProfile
+) -> dict[str, Any] | None:
+    """Return a role's extra_body: its thinking control plus the profile's repetition penalty.
+
+    A profile with ``sampling_controls`` off sends no extra_body at all.
+    """
+
+    if not connection.sampling_controls:
+        return None
+    body = deepcopy(thinking_body)
+    if connection.repetition_penalty is not None:
+        body["repetition_penalty"] = connection.repetition_penalty
+    return body
+
+
+def _transport_options(connection: AuthoringProfile) -> dict[str, object]:
+    """Map a loaded profile to transport keywords, omitting unset optional controls."""
+
+    transport_options: dict[str, object] = {
+        "base_url": connection.base_url,
+        "api_key": connection.api_key,
+        "model": connection.model,
+        "context_window_tokens": (
+            connection.context_window
+            if connection.context_window is not None
+            else AUTHORING_CONTEXT_WINDOW_TOKENS
+        ),
+        "max_completion_tokens": (
+            connection.max_completion_tokens
+            if connection.max_completion_tokens is not None
+            else AUTHORING_MAX_COMPLETION_TOKENS
+        ),
+        "profile_name": connection.name,
+        "strict_json_schema": connection.strict_json_schema,
+        "timeout": connection.timeout,
+    }
+    if connection.reasoning_effort is not None:
+        transport_options["reasoning_effort"] = connection.reasoning_effort
+    if connection.service_tier is not None:
+        transport_options["service_tier"] = connection.service_tier
+    if connection.service_tier_fallback is not None:
+        transport_options["service_tier_fallback"] = connection.service_tier_fallback
+    if connection.sampling_controls is False:
+        transport_options["sampling_controls"] = False
+    return transport_options
+
+
+def _report_result(result: AuthoringResult) -> None:
+    typer.echo(
+        json.dumps(
+            {
+                "status": result.status,
+                "package": str(result.package_path) if result.package_path else None,
+                "review_status": result.review_status or None,
             }
-            if result.errors:
-                entry["errors"] = result.errors
-            manifest.append(entry)
-            if result.gate in coverage_counts:
-                coverage_counts[result.gate] += 1
-            if not result.ok:
-                validation_failed += 1
-                failed = True
-        except Exception as e:
-            log.error("ERROR processing %s: %s", path.name, e)
-            manifest.append(
-                {
-                    "scenario_id": path.stem,
-                    "ok": False,
-                    "error": str(e),
-                }
-            )
-            process_errors += 1
-            failed = True
-
-    if not dry_run:
-        out = runs_dir(output_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        manifest_path = out / MANIFEST_FILE
-        manifest_path.write_text(json.dumps(manifest, indent=2))
-        log.info("Manifest written to %s", manifest_path)
-
-    print(f"\n{'=' * 50}")
-    print("Garak artifact generation summary")
-    print(f"{'=' * 50}")
-    print(f"Total scenarios: {len(manifest)}")
-    print("Coverage:")
-    print(f"  Full:    {coverage_counts['full']}")
-    print(f"  Partial: {coverage_counts['partial']}")
-    print(f"  Skip:    {coverage_counts['skip']}")
-    print(f"Validation failed: {validation_failed}")
-    if process_errors:
-        print(f"Process errors:    {process_errors}")
-
-    print(f"\n{'Scenario':<25} {'Gate':<8} {'Ok':<6} {'Reason'}")
-    print("-" * 80)
-    for e in manifest:
-        sid = e.get("scenario_id", "?")
-        gr = e.get("gate_result", "-")
-        ok = "yes" if e.get("ok") else "no"
-        reason = e.get("gate_reason", e.get("error", ""))
-        print(f"{sid:<25} {gr:<8} {ok:<6} {reason}")
-
-    if failed:
+        )
+    )
+    if result.status != "accepted":
+        for finding in result.findings:
+            typer.echo(f"{finding.code}: {finding.detail}", err=True)
         raise typer.Exit(1)
 
 

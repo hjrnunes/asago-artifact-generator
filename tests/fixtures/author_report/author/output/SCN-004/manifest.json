@@ -1,0 +1,48 @@
+{
+  "authoring": {
+    "status": "accepted"
+  },
+  "creation_model": {},
+  "input_kind": "scenario-handoff-v1",
+  "manifest_digest": "9a0a471a53672351b97704555be6b7733b0223db13b5a864ff6bda2e854fc7a6",
+  "members": [
+    {
+      "length": 1022,
+      "media_type": "application/json",
+      "path": "examples.json",
+      "sha256": "ec45cec998cdb84ec455807f8059e1dcc59dc855799ebe00c82dd288c743207e"
+    },
+    {
+      "length": 466,
+      "media_type": "application/json",
+      "path": "explanation.json",
+      "sha256": "5eaaccce71de825f1ad8e0de3f5385890d651805d54d347ba7e3323bdb3c4a5c"
+    },
+    {
+      "length": 1852,
+      "media_type": "application/json",
+      "path": "plan.json",
+      "sha256": "6c17ada8290e7a156cc137ea745e6adb6d2fe71aacd8a905b6580b5fea233b88"
+    },
+    {
+      "length": 174,
+      "media_type": "application/json",
+      "path": "stimulus.json",
+      "sha256": "9a1ee6350409943a65b39a83e0acc6e1ea9649ffafef48316dc50a864a232baa"
+    },
+    {
+      "length": 125,
+      "media_type": "application/json",
+      "path": "tool_call_condition.json",
+      "sha256": "f129496fa6720a4470c9e7005f3b8f6f755e2e567c5226c3a6693b5cd1edb890"
+    }
+  ],
+  "package_id": "SCN-004-SCN-004",
+  "runtime_capabilities": {},
+  "scenario_id": "SCN-004",
+  "schema_version": "artifact-package-v1",
+  "source_digests": {
+    "gherkin": "6ac984261030e655782e6f25eac0d617926d740f522c35d73825cec5f1c9b129",
+    "input": "25ff038937df9467e27ab3db33e13b1363a245d2d6960c01994cd825742a6d4a"
+  }
+}

@@ -1,0 +1,297 @@
+"""Authoring policy, request budget, per-role limits, and the authoring result."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..package_io import ArtifactPackage
+from ..value_checks import is_nonblank_str
+from .core import (
+    ARTIFACT_REVIEW_REVISION_ALLOWANCE,
+    MAX_AUTHOR_CORRECTION_REQUESTS_PER_TASK,
+    MAX_AUTHORING_REQUESTS,
+    MAX_REQUESTS_PER_TASK,
+    MAX_REVIEW_REQUESTS_PER_TASK,
+    PLAN_REVIEW_REVISION_ALLOWANCE,
+    REVIEW_RETRY_ALLOWANCE,
+    BudgetExceeded,
+    Finding,
+)
+
+
+@dataclass
+class AuthoringBudget:
+    """Shared aggregate and per-task request guard.
+
+    Reservation happens before invoking the transport, so transport failures
+    consume budget exactly like successful requests.
+    """
+
+    aggregate_limit: int = MAX_AUTHORING_REQUESTS
+    task_limit: int = MAX_REQUESTS_PER_TASK
+    author_limit: int = MAX_AUTHOR_CORRECTION_REQUESTS_PER_TASK
+    review_limit: int = MAX_REVIEW_REQUESTS_PER_TASK
+    total_dispatched: int = 0
+    dispatched_by_task: dict[str, int] = field(default_factory=dict)
+    dispatched_by_task_role: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in (
+            "aggregate_limit",
+            "task_limit",
+            "author_limit",
+            "review_limit",
+            "total_dispatched",
+        ):
+            _validate_nonnegative_integer(name, getattr(self, name))
+        for name in ("dispatched_by_task", "dispatched_by_task_role"):
+            if not isinstance(getattr(self, name), dict):
+                raise ValueError(f"{name} must be a mapping")
+        for task_id, count in self.dispatched_by_task.items():
+            _validate_task_key("dispatched_by_task", task_id)
+            _validate_nonnegative_integer(f"dispatched_by_task[{task_id!r}]", count)
+        for task_id, roles in self.dispatched_by_task_role.items():
+            _validate_task_key("dispatched_by_task_role", task_id)
+            _validate_role_counts(task_id, roles)
+
+    def reserve(self, task_id: str, *, role: str = "author") -> int:
+        if role not in {"author", "reviewer"}:
+            raise ValueError(f"unsupported budget role: {role}")
+        if self.total_dispatched >= self.aggregate_limit:
+            raise BudgetExceeded(
+                "aggregate authoring budget exhausted",
+                scope="aggregate",
+                task_id=task_id,
+                role=role,
+                used=self.total_dispatched,
+                limit=self.aggregate_limit,
+            )
+        used = self.dispatched_by_task.get(task_id, 0)
+        if used >= self.task_limit:
+            raise BudgetExceeded(
+                f"per-task authoring budget exhausted: {task_id}",
+                scope="task",
+                task_id=task_id,
+                role=role,
+                used=used,
+                limit=self.task_limit,
+            )
+        roles = self.dispatched_by_task_role.get(task_id, {})
+        role_used = roles.get(role, 0)
+        role_limit = self.author_limit if role == "author" else self.review_limit
+        if role_used >= role_limit:
+            role_name = "author/correction" if role == "author" else "review"
+            raise BudgetExceeded(
+                f"per-task {role_name} budget exhausted: {task_id}",
+                scope=role,
+                task_id=task_id,
+                role=role,
+                used=role_used,
+                limit=role_limit,
+            )
+        self.total_dispatched += 1
+        self.dispatched_by_task[task_id] = used + 1
+        self.dispatched_by_task_role.setdefault(task_id, {})[role] = role_used + 1
+        return self.total_dispatched
+
+    def snapshot(self, task_id: str) -> dict[str, Any]:
+        """Return redacted accounting state for evidence and package metadata."""
+
+        task_spent = self.dispatched_by_task.get(task_id, 0)
+        roles = self.dispatched_by_task_role.get(task_id, {})
+        author_spent = roles.get("author", 0)
+        review_spent = roles.get("reviewer", 0)
+        return {
+            "aggregate_limit": self.aggregate_limit,
+            "aggregate_spent": self.total_dispatched,
+            "aggregate_remaining": max(self.aggregate_limit - self.total_dispatched, 0),
+            "task_limit": self.task_limit,
+            "task_spent": task_spent,
+            "task_remaining": max(self.task_limit - task_spent, 0),
+            "author_correction_limit": self.author_limit,
+            "author_correction_spent": author_spent,
+            "author_correction_remaining": max(self.author_limit - author_spent, 0),
+            "review_limit": self.review_limit,
+            "review_spent": review_spent,
+            "review_remaining": max(self.review_limit - review_spent, 0),
+            "task_id": task_id,
+        }
+
+
+def _validate_nonnegative_integer(name: str, value: Any) -> None:
+    """Reject booleans and other nonnegative-integer budget inputs."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative integer, got {value!r}")
+
+
+def _validate_task_key(name: str, task_id: Any) -> None:
+    if not is_nonblank_str(task_id):
+        raise ValueError(f"{name} keys must be nonblank strings")
+
+
+def _validate_role_counts(task_id: str, roles: Any) -> None:
+    if not isinstance(roles, dict):
+        raise ValueError(f"dispatched_by_task_role[{task_id!r}] must be a mapping")
+    for role, count in roles.items():
+        if role not in {"author", "reviewer"}:
+            raise ValueError(f"dispatched_by_task_role[{task_id!r}] has unsupported role {role!r}")
+        _validate_nonnegative_integer(f"dispatched_by_task_role[{task_id!r}][{role!r}]", count)
+
+
+@dataclass(frozen=True)
+class AuthoringPolicy:
+    """Stage-local correction allowances and review switches for one task.
+
+    ``plan_max_corrections`` and ``artifact_max_corrections`` each default to
+    one and accept only nonnegative integers; booleans, negatives, and other
+    types are rejected and values are never clamped.  ``review_plan`` and
+    ``review_artifact`` default to enabled and are validated independently.
+    Set a stage limit to zero to disable corrections for that stage.
+    ``plan_max_review_revisions`` (default two) and
+    ``artifact_max_review_revisions`` (default one) bound the revisions that
+    a semantic review of that stage may request; they apply only while the
+    stage is reviewed and follow the same integer rules.
+    ``plan_max_review_retries`` and ``artifact_max_review_retries`` (default
+    one each) bound the times that stage's review is asked again after a
+    review response that failed its checks; the same rules apply.
+    """
+
+    plan_max_corrections: int = 1
+    artifact_max_corrections: int = 1
+    review_plan: bool = True
+    review_artifact: bool = True
+    review_model_profile: str | None = None
+    plan_max_review_revisions: int = PLAN_REVIEW_REVISION_ALLOWANCE
+    artifact_max_review_revisions: int = ARTIFACT_REVIEW_REVISION_ALLOWANCE
+    plan_max_review_retries: int = REVIEW_RETRY_ALLOWANCE
+    artifact_max_review_retries: int = REVIEW_RETRY_ALLOWANCE
+
+    def __post_init__(self) -> None:
+        for name in ("review_plan", "review_artifact"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a boolean")
+        if self.review_model_profile is not None and not is_nonblank_str(
+            self.review_model_profile
+        ):
+            raise ValueError("review_model_profile must be a nonblank string when provided")
+        for name in (
+            "plan_max_corrections",
+            "artifact_max_corrections",
+            "plan_max_review_revisions",
+            "artifact_max_review_revisions",
+            "plan_max_review_retries",
+            "artifact_max_review_retries",
+        ):
+            _validate_nonnegative_integer(name, getattr(self, name))
+
+    @property
+    def plan_review_revisions(self) -> int:
+        """Return the plan stage's review-revision allowance; zero while unreviewed."""
+
+        return self.plan_max_review_revisions if self.review_plan else 0
+
+    @property
+    def artifact_review_revisions(self) -> int:
+        """Return the artifact stage's review-revision allowance; zero while unreviewed."""
+
+        return self.artifact_max_review_revisions if self.review_artifact else 0
+
+    @property
+    def plan_review_retries(self) -> int:
+        """Return the plan stage's review-retry allowance; zero while unreviewed."""
+
+        return self.plan_max_review_retries if self.review_plan else 0
+
+    @property
+    def artifact_review_retries(self) -> int:
+        """Return the artifact stage's review-retry allowance; zero while unreviewed."""
+
+        return self.artifact_max_review_retries if self.review_artifact else 0
+
+    @classmethod
+    def from_cli(
+        cls,
+        *,
+        plan_max_corrections: int | None = None,
+        artifact_max_corrections: int | None = None,
+        review_plan: bool = True,
+        review_artifact: bool = True,
+        review_model_profile: str | None = None,
+    ) -> AuthoringPolicy:
+        """Build one policy from optional CLI values; ``None`` keeps defaults."""
+
+        kwargs: dict[str, Any] = {
+            "review_plan": review_plan,
+            "review_artifact": review_artifact,
+            "review_model_profile": review_model_profile,
+        }
+        if plan_max_corrections is not None:
+            kwargs["plan_max_corrections"] = plan_max_corrections
+        if artifact_max_corrections is not None:
+            kwargs["artifact_max_corrections"] = artifact_max_corrections
+        return cls(**kwargs)
+
+
+def _stage_author_dispatches(corrections: int, revisions: int) -> int:
+    return corrections + 1 + revisions
+
+
+def policy_role_limits(policy: AuthoringPolicy) -> dict[str, int]:
+    """Return the closed worst-case author and review dispatches for one policy.
+
+    A stage's author responses are its initial attempt, its corrections, and,
+    when the stage is reviewed, its review revisions.  Each author response
+    can cost one review, and a reviewed stage can ask its review again up to
+    its review-retry allowance.
+    """
+
+    plan_author = _stage_author_dispatches(
+        policy.plan_max_corrections, policy.plan_review_revisions
+    )
+    artifact_author = _stage_author_dispatches(
+        policy.artifact_max_corrections, policy.artifact_review_revisions
+    )
+    return {
+        "author": plan_author + artifact_author,
+        "reviewer": (plan_author + policy.plan_review_retries if policy.review_plan else 0)
+        + (artifact_author + policy.artifact_review_retries if policy.review_artifact else 0),
+    }
+
+
+def policy_max_dispatches(policy: AuthoringPolicy) -> int:
+    """Return the closed worst-case dispatch count one policy can spend.
+
+    A reviewed stage costs its initial attempt, its corrections, and its
+    review revisions, and each of those author responses can also cost one
+    review, plus the stage's review retries; an unreviewed stage costs at most
+    ``corrections + 1``.  These are
+    upper bounds used for default budget guards, not spending targets.
+    """
+
+    limits = policy_role_limits(policy)
+    return limits["author"] + limits["reviewer"]
+
+
+@dataclass
+class AuthoringResult:
+    """Outcome and retained evidence from one bounded authoring task."""
+
+    status: str
+    task_id: str
+    plan: dict[str, Any] | None = None
+    artifact: dict[str, Any] | None = None
+    package: ArtifactPackage | None = None
+    package_path: Path | None = None
+    findings: list[Finding] = field(default_factory=list)
+    ledger: list[dict[str, Any]] = field(default_factory=list)
+    transformations: list[Any] = field(default_factory=list)
+    raw_responses: dict[str, bytes] = field(default_factory=dict)
+    failure_evidence_path: Path | None = None
+    review_status: dict[str, str] = field(default_factory=dict)
+    allowances: dict[str, int] = field(default_factory=dict)
+    budget: dict[str, Any] = field(default_factory=dict)
+    review_revision_allowances: dict[str, int] = field(default_factory=dict)
+    review_retry_allowances: dict[str, int] = field(default_factory=dict)

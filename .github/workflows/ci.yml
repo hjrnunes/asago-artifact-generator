@@ -12,16 +12,36 @@ jobs:
   lint-test:
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    # Both checkouts live under repos/ so the producer sits beside the consumer at
+    # the paths its lock and members resolve the sibling from.
+    defaults:
+      run:
+        working-directory: repos/asago-artifact-generator
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.14"]
+        python-version: ["3.12", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repos/asago-artifact-generator
+      # The lock resolves asago-handoff and the producer app from
+      # ../asago-scenario-generator, so the producer fork is checked out as the
+      # consumer's sibling. Both forks are public, so the default GITHUB_TOKEN
+      # suffices.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hjrnunes/asago-scenario-generator
+          ref: main
+          path: repos/asago-scenario-generator
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --locked
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      # The producer-pair group installs the producer app from the sibling checkout
+      # above, so the writer-to-reader pair test runs in CI instead of skipping.
+      - run: uv sync --locked --group producer-pair
       - run: ./scripts/quality.sh
+      # The root session runs the copy checks: the mirrors of the producer's kits, the
+      # built-wheel install and the MiDojo lock.
       - run: uv run pytest tests/ -q

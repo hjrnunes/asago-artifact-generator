@@ -1,0 +1,61 @@
+"""The installed ``runtime-contract`` spec: the reader every runtime contract goes through.
+
+The ``contracts/runtime-contract`` kit is the authority copy of the contract, so the version
+directory this module loads is also the installed reader copy. The orchestrator writes one
+contract per target, :mod:`asago_artifact_generator.declared_runtime_contract` builds a declared
+target's contract, and ``generate --runtime-contract`` reads one; all three read it here.
+
+The installed runtime contract requires a self-identifying envelope. Writers stamp one
+through :func:`write_runtime_contract`; the reader checks its installed spec digest.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from functools import cache
+from typing import Any
+
+from asago_contracts_core import ContractSpec, SpecSet, load_specs, write_envelope
+
+from .contract_kit import contracts_root
+
+CONTRACTS_DIR = contracts_root()
+CONTRACT = "runtime-contract"
+VERSION = "artifact-runtime-contract-v1"
+
+
+@cache
+def installed_specs() -> SpecSet:
+    """Return every contract spec this library ships."""
+
+    return load_specs(CONTRACTS_DIR)
+
+
+def read_runtime_contract(document: Any) -> ContractSpec:
+    """Return the installed spec a runtime contract names, or raise why not.
+
+    The error is a ``ContractEnvelopeError``: an unsupported version lists the supported
+    ones, an unknown ``requires`` entry names what the spec supports, an unknown field names
+    the declared extensions, and a mismatched ``spec_digest`` names the status it broke. A
+    document without the envelope raises ``MissingEnvelopeError``.
+    """
+
+    return installed_specs().read(document)
+
+
+def write_runtime_contract(
+    document: Any,
+    *,
+    writer: str,
+    writer_version: str,
+    requires: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Return ``document`` with the self-identifying envelope around it."""
+
+    return write_envelope(
+        document,
+        installed_specs().spec(CONTRACT, VERSION),
+        writer=writer,
+        writer_version=writer_version,
+        requires=requires,
+    )

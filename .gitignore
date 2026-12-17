@@ -17,6 +17,9 @@ build/
 runs/
 reports/
 *html
+# The report kit mirror ships the scenario generator's catalog page; the orchestrator's
+# doctor checks its bytes.
+!src/asago_artifact_generator/report_kit/catalog.html
 redhat-logo.png
 
 # Secrets and local configuration
@@ -27,6 +30,7 @@ redhat-logo.png
 .DS_Store
 .idea/
 .vscode/
+.codex/
 *.swp
 
 # Scratch and legacy
